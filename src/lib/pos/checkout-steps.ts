@@ -86,7 +86,6 @@ export function startTipStep(options: TipStepOptions): TipStep {
       const body = await options.saveTip(tip);
       saving = false;
       if (!alive) done();
-      if (!alive) done();
       // Settled even if the step has left the screen: the order on the server now holds this total.
       settle(body.total_cents, tip);
     } catch (cause) {
@@ -168,7 +167,6 @@ export function startSignStep(options: SignStepOptions): SignStep {
     try {
       await options.saveSignature(signature);
       saving = false;
-      if (!alive) done();
       if (!alive) done();
       // Left the screen meanwhile (the cashier moved on): the signature is kept, but nothing is finished from here.
       if (alive) finish();

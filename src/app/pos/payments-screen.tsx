@@ -78,6 +78,9 @@ async function readError(response: Response, fallback: string) {
 export function PaymentsScreen({ timeZone, initialOrderId = null, keyedCardConfig, onAddItems }: { timeZone: string; initialOrderId?: string | null; keyedCardConfig: Extract<CheckoutPaymentConfig, { provider: "payarc" }> | null; /** Add items to an unpaid order, then pay it all at once. */ onAddItems?: (order: OpenOrder) => void }) {
   const { orders, loaded, error: listError, refresh: load } = useOpenOrders();
   const [selectedId, setSelectedId] = useState<string | null>(initialOrderId);
+  // A captured pickup can disappear from the open feed before its reader reply
+  // or signature save returns. Keep that checkout mounted until it finishes.
+  const [activeCheckout, setActiveCheckout] = useState<OpenOrder | null>(null);
   const terminals = useTerminals();
   const [shiftId, setShiftId] = useState("");
   const [showPaid, setShowPaid] = useState(false);
@@ -107,17 +110,19 @@ export function PaymentsScreen({ timeZone, initialOrderId = null, keyedCardConfi
 
   const unpaid = orders.filter((order) => order.payment_status !== "paid" && order.status !== "payment_pending");
   const paid = orders.filter((order) => order.payment_status === "paid");
-  const selected = orders.find((order) => order.id === selectedId) ?? null;
+  const selected = orders.find((order) => order.id === selectedId)
+    ?? (activeCheckout?.id === selectedId ? activeCheckout : null);
   const time = (value: string) => new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit" }).format(new Date(value));
 
   function finished(result: Done) {
     setDone(result);
+    setActiveCheckout(null);
     setSelectedId(null);
     void load();
   }
 
   const row = (order: OpenOrder) => <li key={order.id}>
-    <button aria-current={order.id === selectedId ? "true" : undefined} className={`flex min-h-16 w-full items-center justify-between gap-3 rounded-xl border-2 p-3 text-left transition ${order.id === selectedId ? "border-wayne-green bg-wayne-ok-soft" : "border-wayne-border bg-white hover:border-wayne-border-strong"}`} onClick={() => { setSelectedId(order.id); setDone(null); }} type="button">
+    <button aria-current={order.id === selectedId ? "true" : undefined} className={`flex min-h-16 w-full items-center justify-between gap-3 rounded-xl border-2 p-3 text-left transition ${order.id === selectedId ? "border-wayne-green bg-wayne-ok-soft" : "border-wayne-border bg-white hover:border-wayne-border-strong"}`} disabled={activeCheckout !== null} onClick={() => { setSelectedId(order.id); setDone(null); }} type="button">
       <span className="min-w-0"><strong className="block text-lg">{ticketLabel(order)} · {order.customer_name || "Walk-in"}</strong><span className="block text-sm capitalize text-wayne-muted">{order.fulfillment_type} · {order.source} · {time(order.placed_at)} · {statusLabels[order.status] ?? order.status}</span></span>
       <span className="text-right"><strong className="block text-xl">{formatCents(order.payment_status === "paid" ? order.total_cents : Math.max(0, order.total_cents - order.paid_cents))}</strong><span className={`text-xs font-black uppercase ${order.payment_status === "paid" ? "text-wayne-ok" : "text-wayne-red"}`}>{order.payment_status === "paid" ? `Paid · ${order.payment_method}` : order.paid_cents > 0 ? `Still owed · ${formatCents(order.paid_cents)} paid` : "Unpaid"}</span></span>
     </button>
@@ -126,9 +131,9 @@ export function PaymentsScreen({ timeZone, initialOrderId = null, keyedCardConfi
   if (focused && (done || selected || !loaded)) {
     return <div className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto bg-wayne-cream-deep p-2">
       <section aria-label="Take payment" className="w-full rounded-3xl border border-wayne-border bg-white px-4 py-3 shadow-xl">
-        <div className="mb-2 flex justify-end"><Button onClick={() => { setFocused(false); setDone(null); }} size="sm" variant="secondary">‹ All payments</Button></div>
+        <div className="mb-2 flex justify-end"><Button disabled={activeCheckout !== null} onClick={() => { setFocused(false); setDone(null); }} size="sm" variant="secondary">‹ All payments</Button></div>
         {done ? <PaidSummary done={done} onNext={() => { setDone(null); setFocused(false); }} />
-          : selected ? <PaymentPage keyedCardConfig={keyedCardConfig} key={selected.id} onAddItems={onAddItems ? () => onAddItems(selected) : undefined} onDrawerChanged={loadDrawer} onPaid={finished} order={selected} shiftId={shiftId} terminals={terminals} />
+          : selected ? <PaymentPage keyedCardConfig={keyedCardConfig} key={selected.id} onAddItems={onAddItems ? () => onAddItems(selected) : undefined} onCheckoutLock={setActiveCheckout} onDrawerChanged={loadDrawer} onPaid={finished} order={selected} shiftId={shiftId} terminals={terminals} />
           : <p className="p-6 text-center font-bold text-wayne-muted">Loading the order…</p>}
       </section>
     </div>;
@@ -148,7 +153,7 @@ export function PaymentsScreen({ timeZone, initialOrderId = null, keyedCardConfi
 
     <section aria-label="Take payment" className="rounded-2xl bg-white p-4 shadow-sm lg:min-h-0 lg:overflow-y-auto">
       {done ? <PaidSummary done={done} onNext={() => setDone(null)} />
-        : selected ? <PaymentPage keyedCardConfig={keyedCardConfig} key={selected.id} onAddItems={onAddItems ? () => onAddItems(selected) : undefined} onDrawerChanged={loadDrawer} onPaid={finished} order={selected} shiftId={shiftId} terminals={terminals} />
+        : selected ? <PaymentPage keyedCardConfig={keyedCardConfig} key={selected.id} onAddItems={onAddItems ? () => onAddItems(selected) : undefined} onCheckoutLock={setActiveCheckout} onDrawerChanged={loadDrawer} onPaid={finished} order={selected} shiftId={shiftId} terminals={terminals} />
         : <div className="grid h-full place-items-center p-8 text-center text-wayne-muted"><p className="text-lg font-bold">Choose an order on the left to take payment.</p></div>}
     </section>
   </div>;
@@ -195,7 +200,7 @@ function PaidSummary({ done, onNext }: { done: Done; onNext: () => void }) {
   </div>;
 }
 
-function PaymentPage({ order: openedOrder, shiftId, terminals, onPaid: finishPayment, onDrawerChanged, keyedCardConfig, onPayLater, onAddItems }: { order: OpenOrder; shiftId: string; terminals: Terminal[] | null; onPaid: (done: Done) => void; onDrawerChanged: () => Promise<void>; keyedCardConfig: KeyedConfig | null; /** Shown when the payment prompt opens right after an order is sent. */ onPayLater?: () => void; /** Back to the menu to add items to this same unpaid order, then one payment for everything (owner, 2026-10-16). */ onAddItems?: () => void }) {
+function PaymentPage({ order: openedOrder, shiftId, terminals, onPaid: finishPayment, onDrawerChanged, keyedCardConfig, onPayLater, onAddItems, onCheckoutLock }: { onCheckoutLock?: (order: OpenOrder | null) => void; order: OpenOrder; shiftId: string; terminals: Terminal[] | null; onPaid: (done: Done) => void; onDrawerChanged: () => Promise<void>; keyedCardConfig: KeyedConfig | null; /** Shown when the payment prompt opens right after an order is sent. */ onPayLater?: () => void; /** Back to the menu to add items to this same unpaid order, then one payment for everything (owner, 2026-10-16). */ onAddItems?: () => void }) {
   const [mode, setMode] = useState<Mode>("choose");
   const [error, setError] = useState("");
   // Every message shown here goes to the device log too, so a "couldn't" on the Elo can be read back (owner, 2026-10-28).
@@ -209,6 +214,10 @@ function PaymentPage({ order: openedOrder, shiftId, terminals, onPaid: finishPay
   const [paymentIndex, setPaymentIndex] = useState(0);
   const [paymentNote, setPaymentNote] = useState("");
   const [paymentLocked, setPaymentLocked] = useState(false);
+  const lockPayment = useCallback((locked: boolean) => {
+    setPaymentLocked(locked);
+    onCheckoutLock?.(locked ? openedOrder : null);
+  }, [onCheckoutLock, openedOrder]);
   const [order, setOrder] = useState<OpenOrder>(() => paidBefore ? { ...openedOrder, total_cents: openedOrder.total_cents - paidBefore } : openedOrder);
   const [tipAsked, setTipAsked] = useState(false);
   // Chosen once, when Card reader is tapped (owner, 2026-10-29): a connection blip can't skip an unanswered tip, and a card already sent to the reader isn't swapped back.
@@ -219,24 +228,29 @@ function PaymentPage({ order: openedOrder, shiftId, terminals, onPaid: finishPay
   }, [openedOrder, paidBefore]);
   const tipDone = useCallback((next: OpenOrder) => { setOrder(next); setTipAsked(true); }, []);
   const onPaid = useCallback((done: Done) => {
-    setPaymentLocked(false);
     const remaining = order.total_cents - done.order.total_cents;
     if (remaining > 0) {
+      lockPayment(false);
       setPaidBefore((paid) => paid + done.order.total_cents);
       setOrder((current) => ({ ...current, total_cents: remaining, paid_cents: current.paid_cents + done.order.total_cents, payment_status: "unpaid" }));
       setPaymentNote(`${formatCents(done.order.total_cents)} ${done.method === "cash" ? "cash recorded" : "card approved"}${done.method === "cash" ? ` · change ${formatCents(done.changeCents)}` : ""}. ${formatCents(remaining)} remaining.`);
       setCardPayment(null); setPaymentIndex((index) => index + 1); setTipRouteTaken("card");
       return;
     }
-    if (done.method === "card" && !done.held && (screen.screenOnline || customerScreenRecentlyOnline())) { setSigning(done); return; }
+    if (done.method === "card" && !done.held && (screen.screenOnline || customerScreenRecentlyOnline())) {
+      lockPayment(true);
+      setSigning(done);
+      return;
+    }
+    lockPayment(false);
     if (!done.held) thankCustomer(done.method === "cash" ? done.changeCents : null);
     finishPayment(done);
-  }, [finishPayment, screen.screenOnline, order.total_cents]);
+  }, [finishPayment, lockPayment, screen.screenOnline, order.total_cents]);
   const signed = useCallback(() => { if (signing) finishPayment(signing); }, [finishPayment, signing]);
   const due = order.total_cents;
   const partialCard = cardPayment?.partial ?? false;
   const paymentOrder = partialCard ? { ...order, total_cents: cardPayment!.amountCents } : order;
-  const cardProps = { ...(partialCard ? { amountCents: cardPayment!.amountCents } : {}), onLock: setPaymentLocked };
+  const cardProps = { ...(partialCard ? { amountCents: cardPayment!.amountCents } : {}), onLock: lockPayment };
   const shownDue = due;
   const pax = mode === "terminal" && !order.is_test ? terminals?.find((terminal) => terminal.payarc_connect) : null;
 
@@ -253,7 +267,7 @@ function PaymentPage({ order: openedOrder, shiftId, terminals, onPaid: finishPay
         if (existing.state === "pending" && existing.payment_id && existing.amount_cents) {
           setTipRouteTaken("card");
           setCardPayment({ amountCents: existing.amount_cents, partial: existing.amount_cents < due, resumeId: existing.payment_id });
-          setPaymentLocked(true);
+          lockPayment(true);
           return;
         }
       } catch (cause) {
@@ -298,7 +312,7 @@ function PaymentPage({ order: openedOrder, shiftId, terminals, onPaid: finishPay
       : cardHeld && !paidBefore ? <p className="mt-6 rounded-xl bg-wayne-ok-soft p-4 text-lg font-bold text-wayne-ok">Paid by card — approved and held for the tip on the signed slip. {isDelivery ? "Add the tip in Deliveries at the driver's cash-out (a tip taken on the phone is already on the card — add only an extra)" : "Add the tip in Tips at the end of the night"}; the card is charged once, order + tip.</p> : <>
       {order.is_test ? <p className={`rounded-xl bg-wayne-warn-soft font-bold ${compact ? "mt-2 px-3 py-1.5 text-sm" : "mt-5 p-3"}`}>🧪 Test order — Card reader and Key in card are simulated here. Everything works the same, but no card is charged.</p> : null}
       {paymentNote ? <p aria-live="polite" className="mt-2 rounded-xl bg-wayne-ok-soft p-3 font-bold text-wayne-ok">{paymentNote}</p> : null}
-      {order.source === "online" && paidBefore > 0 && !order.is_test && keyedCardConfig?.provider === "payarc" ? <OriginalCardTender orderId={order.id} due={due} busy={busy} setBusy={setBusy} onLock={setPaymentLocked} onPaid={(cents) => { const done: Done = { order: { ...order, total_cents: cents }, method: "card", changeCents: 0, tenderedCents: null }; if (cents < due) onPaid(done); else finishPayment(done); }} /> : null}
+      {order.source === "online" && paidBefore > 0 && !order.is_test && keyedCardConfig?.provider === "payarc" ? <OriginalCardTender orderId={order.id} due={due} busy={busy} setBusy={setBusy} onLock={lockPayment} onPaid={(cents) => { const done: Done = { order: { ...order, total_cents: cents }, method: "card", changeCents: 0, tenderedCents: null }; if (cents < due) onPaid(done); else finishPayment(done); }} /> : null}
       {onAddItems && !compact ? <button className={`flex w-full flex-wrap items-center justify-center gap-x-2 rounded-2xl border-2 border-wayne-green bg-white px-4 font-black text-wayne-green transition active:scale-[0.99] disabled:opacity-40 mt-4 min-h-14 text-lg`} disabled={busy || paymentLocked || tipAsked} onClick={onAddItems} type="button">＋ Add more items to this order<span className="text-sm font-bold text-wayne-muted">same ticket · one payment</span></button> : null}
       <div className={`grid grid-cols-2 ${compact ? "mt-2 gap-2" : "mt-5 gap-3"} ${buttonColumns}`}>
         {onAddItems && compact ? <button className="flex min-h-12 items-center justify-center gap-2 rounded-2xl border-2 border-wayne-green bg-white p-2 text-center font-black text-wayne-green transition active:scale-[0.99] disabled:opacity-40" disabled={busy || paymentLocked || tipAsked || mode === "terminal"} onClick={onAddItems} type="button"><span aria-hidden className="text-xl leading-none">＋</span><strong className="text-lg font-black leading-tight">Add items</strong></button> : null}
@@ -316,7 +330,7 @@ function PaymentPage({ order: openedOrder, shiftId, terminals, onPaid: finishPay
         : order.is_test ? <TestCardTender key={paymentIndex} {...cardProps} autoStart busy={busy} entry="card_reader" onError={setError} onPaid={onPaid} order={paymentOrder} setBusy={setBusy} />
         : <CardTender key={paymentIndex} {...cardProps} autoStart busy={busy} onError={setError} onPaid={onPaid} order={paymentOrder} resumeId={cardPayment.resumeId} setBusy={setBusy} terminals={terminals ?? []} />) : null}
       {mode === "keyed" && cardPayment && order.is_test ? <div className="mt-5"><TestCardTender key={paymentIndex} {...cardProps} busy={busy} entry="test_keyed" onError={setError} onPaid={onPaid} order={paymentOrder} setBusy={setBusy} /></div>
-        : mode === "keyed" && cardPayment && keyedCardConfig ? <div className="mt-2"><PayarcKeyedTender key={paymentIndex} allowTip={paidBefore === 0 && !partialCard} busy={busy} config={keyedCardConfig} customerName={paymentOrder.customer_name || "Customer"} onError={setError} onLock={setPaymentLocked} onPaid={(totalCents) => onPaid({ order: { ...paymentOrder, total_cents: totalCents }, method: "card", changeCents: 0, tenderedCents: null })} onTotalChanged={(totalCents) => setOrder((current) => ({ ...current, total_cents: totalCents }))} orderId={paymentOrder.id} setBusy={setBusy} splitCents={partialCard ? cardPayment!.amountCents : undefined} totalCents={paymentOrder.total_cents} /></div> : null}
+        : mode === "keyed" && cardPayment && keyedCardConfig ? <div className="mt-2"><PayarcKeyedTender key={paymentIndex} allowTip={paidBefore === 0 && !partialCard} busy={busy} config={keyedCardConfig} customerName={paymentOrder.customer_name || "Customer"} onError={setError} onLock={lockPayment} onPaid={(totalCents) => onPaid({ order: { ...paymentOrder, total_cents: totalCents }, method: "card", changeCents: 0, tenderedCents: null })} onTotalChanged={(totalCents) => setOrder((current) => ({ ...current, total_cents: totalCents }))} orderId={paymentOrder.id} setBusy={setBusy} splitCents={partialCard ? cardPayment!.amountCents : undefined} totalCents={paymentOrder.total_cents} /></div> : null}
     </>}
   </div>;
 }

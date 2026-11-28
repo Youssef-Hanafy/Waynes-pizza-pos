@@ -88,12 +88,13 @@ async function send() {
     stopEvents = watchPosRefresh("display", key.trim().slice(0, 60), () => { resync = true; }, ready => { eventsReady = ready; });
   }
   const changed = dirty;
+  const sentState = current;
   sending = true;
   dirty = false;
   resync = false;
   lastSent = Date.now();
   try {
-    const result = await publishCustomerDisplay({ kind: "publish", key, state: current, publisher: publisherId, changed });
+    const result = await publishCustomerDisplay({ kind: "publish", key, state: sentState, publisher: publisherId, changed });
     lastSentOk = Date.now();
     failureSince = 0;
     if (result.screen_online) lastScreenOnline = lastSentOk;
@@ -110,11 +111,12 @@ async function send() {
     if (Date.now() - failureSince > OFFLINE_AFTER_MS) emit({ screenOnline: false });
   } finally {
     sending = false;
+    if (timer !== null && dirty && current !== sentState) queueMicrotask(() => { void send(); });
   }
 }
 
 function tick() {
-  if (document.visibilityState !== "visible") return;
+  if (document.visibilityState !== "visible" && !activeRequestId && !dirty) return;
   const interval = waiter ? 1000 : eventsReady && !failureSince ? 30_000 : 4000;
   if (dirty || resync || getTerminalLabel() !== eventsKey || Date.now() - lastSent >= interval) void send();
 }
@@ -161,6 +163,7 @@ export function showOnCustomerScreen(next: Partial<DisplayState>) {
 export function thankCustomer(changeCents: number | null = null) {
   thanksUntil = Date.now() + 8000;
   showOnCustomerScreen({ phase: "thanks", change_cents: changeCents });
+  if (timer !== null) void send();
   const shown = ++thanksShown;
   window.setTimeout(() => { if (shown === thanksShown && current.phase === "thanks") showOnCustomerScreen({ phase: "idle" }); }, 8000);
 }
@@ -189,7 +192,10 @@ export function askCustomer(next: Partial<DisplayState> & { phase: "tip" | "sign
   const answer = new Promise<Answer | null>((resolve) => {
     waiter = { requestId, resolve };
     cancel = () => {
-      if (activeRequestId === requestId) activeRequestId = null;
+      if (activeRequestId === requestId) {
+        activeRequestId = null;
+        if (current.request_id === requestId) showOnCustomerScreen({ phase: "idle" });
+      }
       if (waiter?.requestId === requestId) { waiter = null; resolve(null); }
     };
   });

@@ -184,8 +184,13 @@ function DeliveryBoard({ timeZone, storeName }: { timeZone: string; storeName: s
   }, [tips]);
 
   async function cashOut(driverId: string, orders: PosDeliveryOrder[]) {
-    const bad = orders.find((order) => tips[order.order_id] && dollarsToCents(tips[order.order_id]!) === null);
-    if (bad) { setError(`Check the tip on order #${ticketNumber(bad)} (e.g. 5.00).`); return; }
+    const bad = orders.find((order) => {
+      if (!tipAllowed(order) || maxTipCents(order) === 0) return false;
+      const raw = tips[order.order_id]?.trim();
+      const cents = raw ? dollarsToCents(raw) : null;
+      return cents === null || cents > maxTipCents(order);
+    });
+    if (bad) { setError(`Enter a tip or tap No extra tip for #${ticketNumber(bad)}.`); return; }
     setBusy(`cashout-${driverId}`); setError("");
     // Whatever was typed is saved first, so nothing is lost if the cash-out is interrupted.
     await syncTipDrafts();
@@ -335,7 +340,7 @@ function DeliveryBoard({ timeZone, storeName }: { timeZone: string; storeName: s
         {drivers.map((driver) => {
           const orders = driver.orders;
           const summary = cashoutSummary(orders, tipCents);
-          const out = orders.filter((order) => order.status === "out_for_delivery").length;
+          const out = orders.filter((order) => order.status === "out_for_delivery" && order.assignment_status !== "delivered").length;
           const confirming = cashingOut === driver.driver_id;
           return <section className="rounded-3xl bg-white p-4 shadow-sm" key={driver.driver_id}>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -365,6 +370,7 @@ function DeliveryBoard({ timeZone, storeName }: { timeZone: string; storeName: s
                     <td className="py-2 pr-4 text-right font-bold">{allowed && cents && !over ? <>{formatCents(order.total_cents + cents)}<span className="block text-xs font-normal text-wayne-muted">{onCard ? `${formatCents(order.total_cents - onCard)} + ${formatCents(onCard)} tip + ${formatCents(cents)} extra` : `${formatCents(order.total_cents)} + ${formatCents(cents)} tip`}</span></> : onCard ? <>{formatCents(order.total_cents)}<span className="block text-xs font-normal text-wayne-muted">{formatCents(order.total_cents - onCard)} + {formatCents(onCard)} tip</span></> : formatCents(order.total_cents)}</td>
                     <td className="py-2 pr-2">{onCard ? <span className="mb-1 block text-xs font-bold text-wayne-ok">{formatCents(onCard)} tip already on the card{noCardTip ? "" : " · extra only:"}</span> : null}{noCardTip ? <span className="text-xs font-bold text-wayne-alert">This card can&apos;t take a tip after the order. The order is charged as is.</span> : allowed ? <>
                       <input aria-label={onCard ? `Extra tip for order #${ticketNumber(order)}` : `Tip for order #${ticketNumber(order)}`} className={`min-h-11 w-24 rounded-lg border px-2 text-right text-base font-bold ${cents === null || over ? "border-wayne-alert" : "border-wayne-border"}`} inputMode="decimal" onChange={(event) => setTipDraft(order.order_id, event.target.value, dollarsToCents(event.target.value) ?? 0, "delivery")} placeholder="0.00" value={raw} />
+                      {!raw.trim() ? <button className="mt-1 block min-h-9 text-xs font-bold underline" onClick={() => setTipDraft(order.order_id, "0.00", 0, "delivery")} type="button">No extra tip</button> : null}
                       <TipSavedNote error={drafts[order.order_id]?.error} state={tipSaveState(drafts[order.order_id])} terminal={drafts[order.order_id]?.terminal} />
                       {over ? <span className="block text-xs font-bold text-wayne-alert">{order.paid_by === "card_adjustable" ? "App limit" : "Max"} {formatCents(cap)}{order.paid_by === "card_adjustable" ? " · Payarc approval required" : " on this card"}</span> : null}
                     </> : <span className="text-sm font-bold">{formatCents(order.tip_cents)}<span className="block text-xs font-normal text-wayne-muted">{order.paid_by === "paid" ? "tip paid online" : "charged at the counter"} · drawer pays it</span></span>}</td>
@@ -405,7 +411,11 @@ function DeliveryBoard({ timeZone, storeName }: { timeZone: string; storeName: s
               </div>
             </div> : <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-wayne-border pt-3">
               <p className="text-sm"><strong>{orders.length}</strong> deliveries · cash {formatCents(summary.cashOrders)} · tips {formatCents(summary.tips)}</p>
-              <Button disabled={busy !== null || orders.some((order) => { const cents = dollarsToCents(tips[order.order_id] ?? ""); return cents === null || cents > maxTipCents(order); })} onClick={() => { setCashingOut(driver.driver_id); setResult(null); }} size="lg">Cash out {driver.name}</Button>
+              <Button disabled={busy !== null} onClick={() => {
+                const missing = orders.find((order) => tipAllowed(order) && maxTipCents(order) > 0 && !tips[order.order_id]?.trim());
+                if (missing) { setError(`Enter a tip or tap No extra tip for #${ticketNumber(missing)}.`); return; }
+                setError(""); setCashingOut(driver.driver_id); setResult(null);
+              }} size="lg">Cash out {driver.name}</Button>
             </div> : null}
           </section>;
         })}

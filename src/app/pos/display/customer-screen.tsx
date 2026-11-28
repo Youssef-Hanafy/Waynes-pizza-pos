@@ -9,6 +9,7 @@ import { stopCustomerDisplayLink } from "@/stores/customer-display-link";
 import { useAppUpdate } from "@/stores/use-app-update";
 
 const KEY_STORAGE = "wayne-customer-screen-register";
+const SIGNATURE_WAIT_MS = 12_000;
 
 function isFullscreen() {
   const doc = document as Document & { webkitFullscreenElement?: Element | null };
@@ -66,6 +67,8 @@ export function CustomerScreen({ storeName }: { storeName: string }) {
   const [state, setState] = useState<DisplayState>(() => displayStateSchema.parse({}));
   const [registerOnline, setRegisterOnline] = useState(true);
   const [answered, setAnswered] = useState("");
+  const [signatureDelayed, setSignatureDelayed] = useState("");
+  const [savedAnswer, setSavedAnswer] = useState("");
   const [problem, setProblem] = useState("");
   const [answerProblem, setAnswerProblem] = useState<{ requestId: string; message: string } | null>(null);
   const full = useFullscreen();
@@ -95,6 +98,8 @@ export function CustomerScreen({ storeName }: { storeName: string }) {
         if (next.success) {
           checkoutActive = next.data.phase !== "idle" && next.data.phase !== "thanks";
           setState(next.data);
+          setSavedAnswer(result.response?.kind === "signature" && result.response.request_id === next.data.request_id
+            ? next.data.request_id : "");
         }
         setRegisterOnline(result.found && result.register_online !== false);
         setProblem("");
@@ -131,9 +136,16 @@ export function CustomerScreen({ storeName }: { storeName: string }) {
     }
   }, [key]);
 
+  const waitingOnRegister = Boolean(state.request_id && (answered === state.request_id || savedAnswer === state.request_id));
+  const waitingSignature = state.phase === "sign" && waitingOnRegister ? state.request_id : "";
+  useEffect(() => {
+    if (!waitingSignature) return;
+    const timer = window.setTimeout(() => setSignatureDelayed(waitingSignature), SIGNATURE_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [waitingSignature]);
+
   if (choosing || !key) return <RegisterPicker current={key} onPick={(value) => { saveKey(value); setKey(value); setChoosing(false); }} />;
 
-  const waitingOnRegister = answered && answered === state.request_id;
   const visibleProblem = answerProblem?.requestId === state.request_id ? answerProblem.message : problem;
 
   return <div className="fixed inset-0 flex select-none flex-col overflow-hidden bg-wayne-cream text-wayne-ink">
@@ -148,7 +160,10 @@ export function CustomerScreen({ storeName }: { storeName: string }) {
         <div className={waitingOnRegister ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
           <SignaturePad key={state.request_id} onAnswer={(svg) => respond({ request_id: state.request_id, kind: "signature", signature_svg: svg })} state={state} />
         </div>
-        {waitingOnRegister ? <Centered><p className="text-4xl font-black">One moment…</p></Centered> : null}
+        {waitingOnRegister ? <Centered>
+          <p aria-live="polite" className="text-4xl font-black">{signatureDelayed === waitingSignature
+            ? "Please let the cashier know you signed." : "One moment…"}</p>
+        </Centered> : null}
       </>
       : state.phase === "thanks" ? <Thanks state={state} storeName={storeName} />
       : waitingOnRegister ? <Centered>{state.phase === "tip"

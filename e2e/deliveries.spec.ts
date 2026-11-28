@@ -31,6 +31,9 @@ test("assigns online deliveries and processes saved tips from one screen", async
   await expect(otherCards.getByRole("listitem")).toHaveCount(1);
   await otherCards.getByRole("textbox").fill("2.50");
   await page.getByRole("button", { name: "🚗 Dave", exact: true }).click();
+  await page.getByRole("button", { name: "Cash out Dave", exact: true }).click();
+  await expect(page.getByText("Enter a tip or tap No extra tip for #1.", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Confirm cash out", exact: true })).toHaveCount(0);
   await page.getByRole("textbox", { name: "Tip for order #1", exact: true }).fill("5.00");
   await page.reload();
   await expect(page.getByRole("textbox", { name: "Tip for order #1", exact: true })).toHaveValue("5.00");

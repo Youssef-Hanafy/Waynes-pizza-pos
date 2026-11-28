@@ -80,6 +80,23 @@ for (const automatic of [false, true]) {
 }
 
 
+test("a waiting signature asks for help instead of leaving the customer on One moment", async ({ page }) => {
+  await page.clock.install();
+  let phase = "sign";
+  await page.route("**/fixture/read", route => route.fulfill({ json: {
+    found: true, register_online: true, state: { phase, request_id: "sign-1" },
+    response: { kind: "signature", request_id: "sign-1" },
+  } }));
+  await page.goto("/");
+  await page.mouse.click(10, 10);
+  await expect(page.getByText("One moment…", { exact: true })).toBeVisible();
+  await page.clock.runFor(13_000);
+  await expect(page.getByText("Please let the cashier know you signed.", { exact: true })).toBeVisible();
+  phase = "thanks";
+  await page.clock.runFor(6000);
+  await expect(page.getByText("Thank you!", { exact: true })).toBeVisible();
+});
+
 test("live display events refresh immediately, avoid idle polling, and recover after disconnect", async ({ page }) => {
   let phase = "idle", reads = 0;
   await page.clock.install();

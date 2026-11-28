@@ -6,7 +6,7 @@ import { SiteHeader } from "@/components/site/site-header";
 import { storefrontSettings } from "@/lib/content/queries";
 import { brandNames } from "@/lib/content/schemas";
 import { isStoreOpenNow } from "@/lib/content/store-status";
-import { getPublicMenu } from "@/lib/menu/queries";
+import { getPublicMenuResult } from "@/lib/menu/queries";
 import { getCheckoutPaymentConfig } from "@/lib/payments/queries";
 import { CheckoutClient } from "./checkout-client";
 
@@ -23,7 +23,7 @@ export default async function CheckoutPage({
 }) {
   const [settings, menu, paymentConfig, params] = await Promise.all([
     storefrontSettings("online_ordering"),
-    getPublicMenu(),
+    getPublicMenuResult(),
     getCheckoutPaymentConfig(),
     searchParams,
   ]);
@@ -58,7 +58,11 @@ export default async function CheckoutPage({
             ? `Your card is charged when you place the order. ${brandNames(settings).shortName} starts cooking once the payment clears.`
             : "This checkout is clearly labeled TEST / MANUAL. It saves a real test order but does not collect card payment."}
         </p>
-        <CheckoutClient
+        {menu === null ? <section className="mt-8 rounded-2xl border border-wayne-border bg-white p-8 text-center" role="status">
+          <h2 className="text-2xl font-black">Checkout couldn&apos;t load the menu</h2>
+          <p className="mt-3">Your cart is saved on this device. Try again or call {settings.public_phone || settings.store_name} to order.</p>
+          <a className="mt-4 inline-block font-bold underline" href={`/checkout?fulfillment=${fulfillment}`}>Try checkout again</a>
+        </section> : <CheckoutClient
           fulfillment={fulfillment}
           menu={menu}
           paymentConfig={paymentConfig}
@@ -73,7 +77,7 @@ export default async function CheckoutPage({
             test_ordering_enabled: orderingOpen,
             tips_enabled: settings.tips_enabled,
           }}
-        />
+        />}
       </main>
       <SiteFooter settings={settings} />
     </div>

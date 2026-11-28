@@ -12,8 +12,8 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(async () => { await db?.stop(); });
 
-async function asOwner(sql: string, params: unknown[] = []) {
-  await db.admin.query(`begin; set local role authenticated; select set_config('request.jwt.claim.sub','${ownerId}',true)`);
+async function runAs(sql: string, params: unknown[] = [], userId = ownerId) {
+  await db.admin.query(`begin; set local role authenticated; select set_config('request.jwt.claim.sub','${userId}',true)`);
   try {
     const result = await db.admin.query(sql, params);
     await db.admin.query("commit");
@@ -34,20 +34,26 @@ it("assigns online and phone deliveries through the same board and pays an onlin
   }
   await db.admin.query(`insert into public.payments(order_id,provider,provider_payment_id,method,amount_cents,status,captured_at)
     values($1,'stripe','pi_online_assignment_test','card',3500,'captured',now())`, [onlineId]);
-  let board = posDeliveryBoardSchema.parse(await asOwner("select public.wayne_pos_delivery_board() value"));
+  let board = posDeliveryBoardSchema.parse(await runAs("select public.wayne_pos_delivery_board() value"));
   expect(board.waiting.map(order => order.order_id)).toEqual(expect.arrayContaining([onlineId, phoneId]));
   for (const id of [onlineId, phoneId]) {
-    await asOwner("select public.wayne_pos_send_out($1,$2) value", [id, driverId]);
+    await runAs("select public.wayne_pos_send_out($1,$2) value", [id, driverId]);
   }
-  board = posDeliveryBoardSchema.parse(await asOwner("select public.wayne_pos_delivery_board() value"));
+  board = posDeliveryBoardSchema.parse(await runAs("select public.wayne_pos_delivery_board() value"));
   expect(board.waiting.map(order => order.order_id)).not.toContain(onlineId);
   const run = board.drivers.find(driver => driver.driver_id === driverId)!;
   expect(run.orders.map(order => order.order_id)).toEqual(expect.arrayContaining([onlineId, phoneId]));
   expect(run.orders.find(order => order.order_id === onlineId)).toMatchObject({ source: "online", status: "out_for_delivery", tip_cents: 500 });
+  // A driver can report the drop-off. The ticket remains open for tip review.
+  await runAs("select public.wayne_driver_update_delivery($1,'delivered',0) value", [onlineId], driverId);
+  expect((await db.admin.query("select status from public.orders where id=$1", [onlineId])).rows[0].status).toBe("out_for_delivery");
+  await expect(runAs("select public.wayne_pos_driver_cashout($1,'[]','[]','[]','') value", [driverId]))
+    .rejects.toThrow("Enter a tip or confirm no extra tip");
   // Cash out the paid online order; leave the unpaid phone order for its own payment.
-  const result = posCashoutResultSchema.parse(await asOwner(
+  const result = posCashoutResultSchema.parse(await runAs(
     "select public.wayne_pos_driver_cashout($1,'[]'::jsonb,'[]'::jsonb,$2::jsonb,'') value", [driverId, JSON.stringify([phoneId])]));
   expect(result).toMatchObject({ order_count: 1, card_tips_cents: 500, hand_in_cents: -500 });
-  board = posDeliveryBoardSchema.parse(await asOwner("select public.wayne_pos_delivery_board() value"));
+  expect((await db.admin.query("select status from public.orders where id=$1", [onlineId])).rows[0].status).toBe("completed");
+  board = posDeliveryBoardSchema.parse(await runAs("select public.wayne_pos_delivery_board() value"));
   expect(board.drivers.find(driver => driver.driver_id === driverId)?.orders.map(order => order.order_id)).toEqual([phoneId]);
 }, 30_000);
