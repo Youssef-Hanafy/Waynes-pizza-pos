@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { wakePrintStation } from "@/lib/printing/release-print";
 
 /**
  * "Open drawer" with no sale (owner, 2026-10-11): making change, a forgotten
@@ -22,6 +23,7 @@ export function OpenDrawerButton() {
       });
       const body: unknown = await response.json().catch(() => null);
       if (!response.ok) throw new Error(body && typeof body === "object" && "error" in body ? String(body.error) : "The drawer could not be opened.");
+      wakePrintStation();
       setState("sent");
     } catch (cause) {
       setState("error");

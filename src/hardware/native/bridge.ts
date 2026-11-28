@@ -1,4 +1,5 @@
 import { beginCriticalWork, markUncertainWork, resolveUncertainWork } from "@/lib/pos/update-activity";
+import { logDevice } from "@/lib/pos/device-log";
 import { parseWhozzCallingRecord } from "@/lib/phone/schemas";
 
 /**
@@ -208,7 +209,20 @@ export function createAndroidHardware(android: WaynesAndroidInterface, target: W
   const interpret = createPacketInterpreter();
   const hardware: NonNullable<Window["WaynesNativeHardware"]> = {
     printer: {
-      send: ({ host, port, data, timeoutMs = 8000 }) => call((id) => android.printerSend(id, host, port, data, timeoutMs), timeoutMs + 5000),
+      async send({ host, port, data, timeoutMs = 8000 }) {
+        const started = performance.now();
+        try {
+          await call((id) => android.printerSend(id, host, port, data, timeoutMs), timeoutMs + 5000);
+        } catch (error) {
+          logDevice("printer.send_failed", "", {
+            elapsed_ms: Math.round(performance.now() - started),
+            code: (error as NativeError | undefined)?.code ?? "UNKNOWN",
+          });
+          throw error;
+        }
+        const elapsedMs = Math.round(performance.now() - started);
+        if (elapsedMs >= 1000) logDevice("printer.send_slow", "", { elapsed_ms: elapsedMs });
+      },
     },
     callerId: {
       start: ({ port, bindAddress, deviceIp }) => call((id) => android.callerIdStart(id, port, bindAddress, deviceIp ?? ""), 60_000),
