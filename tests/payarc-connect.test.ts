@@ -143,6 +143,23 @@ describe("Payarc Connect V3", () => {
     expect(second.body).toBe(first.body);
   });
 
+  it("keeps a sale pending if the first acknowledgement was lost before a retry reported offline", async () => {
+    const send = vi.fn().mockRejectedValueOnce(new Error("connection dropped after dispatch"))
+      .mockResolvedValueOnce(Response.json({ response: { error: { code: "TERMINAL_OFFLINE" } } }, { status: 409 }));
+    vi.stubGlobal("fetch", send);
+    expect(await sendPayarcConnectSale(payarcConnectConfig(env)!, "token", attempt)).toEqual({});
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries a temporary connectivity check failure with the same payment identity", async () => {
+    const send = vi.fn()
+      .mockResolvedValueOnce(Response.json({ response: { error: { code: "TERMINAL_STATUS_UNAVAILABLE" } } }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ traceId, response: { status: "SUCCESS" } }));
+    vi.stubGlobal("fetch", send);
+    expect(await sendPayarcConnectSale(payarcConnectConfig(env)!, "token", attempt)).toEqual({ traceId });
+    expect(send.mock.calls[1]?.[1]).toMatchObject({ body: send.mock.calls[0]?.[1].body, headers: { "X-Idempotency-Key": attempt.id } });
+  });
+
   it("closes a zero-value timeout only when Payarc confirms the transaction failed", () => {
     const timedOut = {
       ...approval, status: "100001 TIMEOUT", error: { code: "TRANSACTION_FAILED" },

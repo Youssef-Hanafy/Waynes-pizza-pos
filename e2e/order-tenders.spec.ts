@@ -168,6 +168,57 @@ test("checkout preserves item notes and submits order notes", async ({ page }) =
   expect(payload).toMatchObject({ special_instructions: "Call before delivery", items: [{ special_instructions: "Please add extra cheese" }] });
 });
 
+test("checkout recovers when Payarc card entry never returns a token", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(() => localStorage.setItem("wayne-cart-v2", JSON.stringify([{
+    line_id: "payarc-line", menu_item_id: "7d000000-0000-4000-8000-000000000002", variant_id: null, quantity: 1, special_instructions: "",
+    modifiers: [{ choice_id: "7d000000-0000-4000-8000-000000000004", quantity: 1 }],
+  }])));
+  let forms = 0;
+  let sales = 0;
+  await page.route("https://testportal.payarc.net/js/iframeprocess.js", route => {
+    const form = ++forms;
+    return route.fulfill({ contentType: "application/javascript", body: `
+      function initPayarcTokenizer(_clientId, settings) {
+        window.settings = settings;
+        const frame = document.createElement('iframe');
+        frame.srcdoc = '<input aria-label="Mock Payarc field">';
+        document.getElementById('number').appendChild(frame);
+        document.getElementById('tokenize').dataset.uuid = 'session';
+      }
+      function getPayarcToken() {
+        if (${form} === 1) {
+          setTimeout(() => window.settings.TOKEN_CALLBACK.success({ response: '{"token":"old-token"}' }), 31000);
+          return;
+        }
+        window.settings.TOKEN_CALLBACK.success({ response: '{"token":"fresh-token"}' });
+      }
+    ` });
+  });
+  await page.route("**/api/payments/card", route => {
+    sales++;
+    expect(route.request().postDataJSON().payment.source_id).toBe("fresh-token");
+    return route.fulfill({ status: 201, json: {
+      id: "7d000000-0000-4000-8000-000000000010", public_access_token: "7d000000-0000-4000-8000-000000000011",
+      order_number: "W000010", total_cents: 1070, payment_status: "captured",
+    } });
+  });
+  await page.goto("/online-payarc");
+  await page.getByLabel("First name").fill("Pat");
+  await page.getByLabel("Last name").fill("Customer");
+  await page.getByRole("textbox", { name: "Phone", exact: true }).fill("5085550144");
+  const field = page.frameLocator('iframe[title="Secure Payarc card details"]').frameLocator("#number iframe").getByRole("textbox");
+  await expect(field).toBeVisible();
+  const pay = page.getByRole("button", { name: /^Pay .* and place order$/ });
+  await pay.click();
+  await page.clock.runFor(31_100);
+  await expect.poll(() => forms, { timeout: 3000 }).toBe(2);
+  expect(sales).toBe(0);
+  await expect(field).toBeVisible();
+  await pay.click();
+  await expect.poll(() => sales).toBe(1);
+});
+
 for (const tipCents of [500, 0]) test(`PAX Pay sends the total once after the tablet chooses ${tipCents ? "$5" : "No tip"}`, async ({ page, context }) => {
   const readerId = "7d000000-0000-4000-8000-000000000030";
   const paymentId = "7d000000-0000-4000-8000-000000000031";

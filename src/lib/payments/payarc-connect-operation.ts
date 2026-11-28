@@ -1,5 +1,6 @@
 import "server-only";
 
+import { logger } from "@/lib/logging/logger";
 import type { CurrentAccess } from "@/lib/auth/permissions";
 import { readPaymentConnection } from "@/lib/payments/config";
 import { paymentErrorMessage, terminalActionSchema } from "@/lib/payments/schemas";
@@ -13,9 +14,9 @@ import {
 
 type Service = ReturnType<typeof createServiceSupabaseClient>;
 type TerminalRequest = z.infer<typeof terminalActionSchema>;
-const attemptFields = "id,terminal_checkout_id,status,amount_cents,metadata";
+const attemptFields = "id,terminal_checkout_id,status,amount_cents,failure_reason,metadata";
 
-const stateResponse = (attempt: PayarcConnectAttempt, state = attempt.status, reason?: string) =>
+const stateResponse = (attempt: PayarcConnectAttempt, state = attempt.status, reason = attempt.failure_reason ?? undefined) =>
   Response.json({ payment_id: attempt.id, amount_cents: attempt.amount_cents, state, ...(reason ? { reason } : {}) }, { headers: { "Cache-Control": "no-store" } });
 
 export async function getPayarcConnectReader(access: Pick<CurrentAccess, "workspace_id" | "location_id">) {
@@ -99,12 +100,16 @@ export async function handlePayarcConnectPayment(access: CurrentAccess, request:
       const sale = await sendPayarcConnectSale(config, token, attempt);
       if (sale.rejected) {
         const reason = sale.rejected === "TERMINAL_NOT_ON_V3" ? "The reader needs Payarc Connect V3."
-          : sale.rejected === "TERMINAL_OFFLINE" ? "The reader is offline." : "Payarc could not verify the reader connection.";
+          : sale.rejected === "TERMINAL_OFFLINE" ? "The reader is offline. Check its connection, then try again."
+          : "Payarc could not verify the reader connection. Try again in a moment.";
+        logger.warn("payarc_connect.sale_not_dispatched", { payment_id: attempt.id, code: sale.rejected });
         const state = await saveState(service, attempt.id, { status: "failed", provider_status: sale.rejected, failure_reason: reason });
         return stateResponse(attempt, state, reason);
       }
       if (sale.traceId) await saveState(service, attempt.id, { status: "pending", trace_id: sale.traceId });
-    } catch {
+      else logger.warn("payarc_connect.sale_unconfirmed", { payment_id: attempt.id });
+    } catch (error) {
+      logger.error("payarc_connect.sale_result_not_saved", error, { payment_id: attempt.id });
       // The sale may already be on the reader. The callback can bind the trace
       // even if the original API response or saving that trace was interrupted.
     }
