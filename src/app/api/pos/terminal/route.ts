@@ -29,6 +29,7 @@ export async function GET() {
  * already placed and cooking — only its payment state moves here.
  */
 export async function POST(request: Request) {
+  const startedAt = performance.now();
   const access = await getCurrentAccess();
   if (!access || !hasPermission(access, "pos.access")) return Response.json({ error: "POS access required." }, { status: 403 });
   if (request.headers.get("origin") !== new URL(request.url).origin) return Response.json({ error: "Invalid request origin." }, { status: 403 });
@@ -37,8 +38,8 @@ export async function POST(request: Request) {
   if (!parsed.success) return Response.json({ error: "Invalid card reader request." }, { status: 400 });
 
   try {
-    const setup = await getPayarcConnectReader(access);
-    if (setup) return await handlePayarcConnectPayment(access, parsed.data, setup);
+    const setup = await getPayarcConnectReader(access, parsed.data.action === "start" && Boolean(parsed.data.expected_amount_cents));
+    if (setup) return await handlePayarcConnectPayment(access, parsed.data, setup, startedAt);
   } catch {
     logger.warn("terminal.payarc_connect_unavailable", { order_id: parsed.data.order_id });
     return Response.json({ error: "The PAX payment could not be checked. Check its status before charging again." }, { status: 503 });

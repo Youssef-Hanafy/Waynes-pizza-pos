@@ -31,7 +31,8 @@ import { workspaceRealtimeFilter } from "@/lib/tenancy/client-scope";
 const STATION_KEY = "wayne.pos.printStation";
 const POLL_MS = 60_000;
 const DISCONNECTED_POLL_MS = 10_000;
-const OFFLINE_BACKOFF_MS = 30_000;
+const FIRST_OFFLINE_RETRY_MS = 5_000;
+const MAX_OFFLINE_RETRY_MS = 30_000;
 const JOB_TIMEOUT_MS = 45_000; // below the database's 2-minute lease
 
 export type StationLane = "kitchen" | "receipt";
@@ -101,7 +102,14 @@ export function startPrintStation(options: {
   };
   const native = typeof window !== "undefined" && Boolean(window.WaynesNativeHardware?.printer);
 
-  const lanes: (LaneSetup & { adapter: PrinterAdapter; station: ReturnType<typeof createStationRepository>; pausedUntil: number; busy: boolean; pendingWake: boolean })[] = [];
+  const lanes: (LaneSetup & {
+    adapter: PrinterAdapter;
+    station: ReturnType<typeof createStationRepository>;
+    retryTimer?: number;
+    retryDelay: number;
+    busy: boolean;
+    pendingWake: boolean;
+  })[] = [];
   const setups: LaneSetup[] = [
     { name: "kitchen", destination: "kitchen", printer: options.kitchen.config, provider: options.kitchen.provider },
     { name: "receipt", destination: "receipt", printer: options.receipt.config, provider: options.receipt.provider },
@@ -113,7 +121,7 @@ export function startPrintStation(options: {
     const adapter = setup.name === "kitchen"
       ? createKitchenStationAdapter({ printer: setup.provider, routingCategories: setup.printer.routingCategories, loadDocument: fetchPrintDocument })
       : createOnlineOrderStationAdapter({ printer: setup.provider, tipSlip: setup.printer.tipSlip, openDrawer: openDrawerThrough(setup.printer), loadDocument: fetchPrintDocument });
-    lanes.push({ ...setup, adapter: station.watch(adapter), station, pausedUntil: 0, busy: false, pendingWake: false });
+    lanes.push({ ...setup, adapter: station.watch(adapter), station, retryDelay: FIRST_OFFLINE_RETRY_MS, busy: false, pendingWake: false });
     setLane(setup.name, { state: "ready", detail: `${setup.printer.name || setup.name} at ${setup.printer.ip}` });
   }
   printStationStore.set((state) => ({ ...state, enabled: true, running: lanes.length > 0 }));
@@ -122,7 +130,7 @@ export function startPrintStation(options: {
   const controller = new AbortController();
 
   async function drain(entry: (typeof lanes)[number]) {
-    if (controller.signal.aborted || Date.now() < entry.pausedUntil) return;
+    if (controller.signal.aborted || entry.retryTimer !== undefined) return;
     if (entry.busy) { entry.pendingWake = true; return; }
     entry.busy = true;
     entry.pendingWake = false;
@@ -133,14 +141,19 @@ export function startPrintStation(options: {
           repository: entry.station.repository, adapter: entry.adapter, destination: entry.destination,
           workerId, timeoutMs: JOB_TIMEOUT_MS, signal: controller.signal,
         });
-        if (result.status === "idle") { entry.pausedUntil = 0; setLane(entry.name, { state: "ready", detail: `${entry.printer.name || entry.name} at ${entry.printer.ip}` }); break; }
+        if (result.status === "idle") { entry.retryDelay = FIRST_OFFLINE_RETRY_MS; setLane(entry.name, { state: "ready", detail: `${entry.printer.name || entry.name} at ${entry.printer.ip}` }); break; }
         const offline = entry.station.takeOffline();
         if (offline) {
-          entry.pausedUntil = Date.now() + OFFLINE_BACKOFF_MS;
+          if (controller.signal.aborted) break;
+          entry.retryTimer = window.setTimeout(() => {
+            entry.retryTimer = undefined;
+            void drain(entry);
+          }, entry.retryDelay);
+          entry.retryDelay = Math.min(entry.retryDelay * 2, MAX_OFFLINE_RETRY_MS);
           setLane(entry.name, { state: "waiting_printer", detail: `${offline} Tickets are waiting and will print when it answers.` });
           break;
         }
-        entry.pausedUntil = 0;
+        entry.retryDelay = FIRST_OFFLINE_RETRY_MS;
         if (result.status === "printed") {
           setLane(entry.name, { state: "printing", detail: "Printing…", printed: printStationStore.get().lanes[entry.name].printed + 1, lastAt: new Date().toISOString() });
         } else {
@@ -175,13 +188,21 @@ export function startPrintStation(options: {
     lastPoll = Date.now();
     kick();
   }, DISCONNECTED_POLL_MS);
-  const online = () => { for (const entry of lanes) entry.pausedUntil = 0; kick(); };
+  const clearRetries = () => {
+    for (const entry of lanes) {
+      if (entry.retryTimer !== undefined) window.clearTimeout(entry.retryTimer);
+      entry.retryTimer = undefined;
+      entry.retryDelay = FIRST_OFFLINE_RETRY_MS;
+    }
+  };
+  const online = () => { clearRetries(); kick(); };
   window.addEventListener("online", online);
   window.addEventListener(PRINT_STATION_WAKE_EVENT, kick);
   kick();
 
   return () => {
     controller.abort();
+    clearRetries();
     window.clearInterval(poll);
     window.removeEventListener("online", online);
     window.removeEventListener(PRINT_STATION_WAKE_EVENT, kick);

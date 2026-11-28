@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import type { CurrentAccess } from "@/lib/auth/permissions";
+import { paymentConnectionSchema } from "@/lib/payments/capabilities";
 import { handlePayarcConnectPayment, reconcilePayarcConnectNotice } from "@/lib/payments/payarc-connect-operation";
 import * as supabaseServer from "@/lib/supabase/server";
 import {
@@ -72,6 +73,33 @@ describe("Payarc Connect V3", () => {
     expect(payarcConnectConfig(env)?.loginMid).toBe(env.PAYARC_CONNECT_MID);
   });
 
+  it("signs in while reserving the payment and sends the sale only after reservation", async () => {
+    const config = payarcConnectConfig({ ...env, PAYARC_CONNECT_EMAIL: "parallel-login@example.invalid" })!;
+    const reader = { id: randomUUID(), label: "PAX A35", payarc_connect: true as const };
+    const workspaceId = randomUUID();
+    const connection = paymentConnectionSchema.parse({
+      id: randomUUID(), workspace_id: workspaceId, location_id: config.locationId, provider: "payarc",
+      connection_mode: "api", status: "connected", environment: "sandbox", merchant_reference: null,
+      capabilities: {}, public_configuration: {}, secret_reference: null, purpose: "counter_and_online",
+    });
+    const reservation = Promise.withResolvers<{ data: PayarcConnectAttempt; error: null }>();
+    const rpc = vi.fn().mockReturnValueOnce(reservation.promise).mockResolvedValue({ data: "pending", error: null });
+    vi.spyOn(supabaseServer, "createServiceSupabaseClient").mockReturnValue({ rpc } as unknown as ReturnType<typeof supabaseServer.createServiceSupabaseClient>);
+    const send = vi.fn().mockResolvedValueOnce(Response.json({ ErrorCode: 0, BearerTokenInfo: { AccessToken: "connect-token" } }))
+      .mockResolvedValueOnce(Response.json({ traceId, response: { status: "SUCCESS" } }));
+    vi.stubGlobal("fetch", send);
+
+    const payment = handlePayarcConnectPayment({ workspace_id: workspaceId, profile_id: randomUUID() } as CurrentAccess, {
+      action: "start", terminal_id: reader.id, order_id: randomUUID(), idempotency_key: randomUUID(), expected_amount_cents: attempt.amount_cents,
+    }, { ready: true, config, reader, connection });
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledExactlyOnceWith(`${config.loginOrigin}/Login`, expect.anything());
+    reservation.resolve({ data: attempt, error: null });
+
+    await expect((await payment).json()).resolves.toMatchObject({ state: "pending", payment_id: attempt.id });
+    expect(send).toHaveBeenNthCalledWith(2, `${config.apiOrigin}/v3/transactions/sale`, expect.anything());
+  });
+
   it.each([200, 400])("responds to a Payarc %i cancellation without a second network call", async (status) => {
     const fetchApi = vi.fn().mockResolvedValueOnce(Response.json({}, { status }));
     vi.stubGlobal("fetch", fetchApi);
@@ -88,7 +116,7 @@ describe("Payarc Connect V3", () => {
     const reader = { id: randomUUID(), label: "PAX A35", payarc_connect: true as const };
     const result = await handlePayarcConnectPayment({ workspace_id: randomUUID() } as CurrentAccess, {
       action: "cancel", terminal_id: reader.id, order_id: randomUUID(), payment_id: attempt.id, idempotency_key: randomUUID(),
-    }, { ready: true, config, reader });
+    }, { ready: true, config, reader, connection: undefined });
 
     expect(fetchApi).toHaveBeenCalledExactlyOnceWith(
       `https://testpayarcconnectapi.payarc.net/v3/transactions/${traceId}/cancel`,

@@ -19,17 +19,21 @@ const attemptFields = "id,terminal_checkout_id,status,amount_cents,failure_reaso
 const stateResponse = (attempt: PayarcConnectAttempt, state = attempt.status, reason = attempt.failure_reason ?? undefined) =>
   Response.json({ payment_id: attempt.id, amount_cents: attempt.amount_cents, state, ...(reason ? { reason } : {}) }, { headers: { "Cache-Control": "no-store" } });
 
-export async function getPayarcConnectReader(access: Pick<CurrentAccess, "workspace_id" | "location_id">) {
+export async function getPayarcConnectReader(access: Pick<CurrentAccess, "workspace_id" | "location_id">, loadConnection = false) {
   // A configured counter owns this tender, even if setup is incomplete.
   if (!access.workspace_id || !access.location_id || access.location_id !== process.env.PAYARC_CONNECT_LOCATION_ID) return null;
   const config = payarcConnectConfig();
   if (!config) return { ready: false as const };
   const service = createServiceSupabaseClient();
-  const { data, error } = await service.from("payment_terminals").select("id,label")
+  const terminal = service.from("payment_terminals").select("id,label")
     .eq("workspace_id", access.workspace_id).eq("location_id", config.locationId)
     .eq("device_id", config.serial).eq("status", "active").eq("terminal_type", "provider_reader").maybeSingle();
+  const [{ data, error }, connection] = await Promise.all([
+    terminal,
+    loadConnection ? readPaymentConnection("online", { workspaceId: access.workspace_id, locationId: config.locationId }) : undefined,
+  ]);
   if (error || !data) return { ready: false as const };
-  return { ready: true as const, config, reader: { id: data.id as string, label: data.label as string, payarc_connect: true as const } };
+  return { ready: true as const, config, connection, reader: { id: data.id as string, label: data.label as string, payarc_connect: true as const } };
 }
 
 async function saveState(service: Service, paymentId: string, payload: object): Promise<PayarcConnectAttempt["status"]> {
@@ -69,17 +73,23 @@ export async function readPayarcConnectAttempt(service: Service, paymentId: stri
   return data ? payarcConnectAttemptSchema.parse(data) : null;
 }
 
-export async function handlePayarcConnectPayment(access: CurrentAccess, request: TerminalRequest, setup: NonNullable<Awaited<ReturnType<typeof getPayarcConnectReader>>>) {
+export async function handlePayarcConnectPayment(access: CurrentAccess, request: TerminalRequest, setup: NonNullable<Awaited<ReturnType<typeof getPayarcConnectReader>>>, startedAt = performance.now()) {
   if (!setup.ready) return Response.json({ error: "The PAX reader setup is incomplete." }, { status: 503 });
   const { config, reader } = setup;
   if (request.terminal_id !== reader.id) return Response.json({ error: "That reader is unavailable at this counter." }, { status: 404 });
   const service = createServiceSupabaseClient();
   if (request.action === "start") {
     if (!request.expected_amount_cents) return Response.json({ error: "Review the total before sending it to the reader." }, { status: 400 });
-    const connection = await readPaymentConnection("online", { workspaceId: access.workspace_id!, locationId: config.locationId });
+    const connection = setup.connection;
     if (connection?.provider !== "payarc" || connection.status !== "connected" || connection.environment !== config.environment) {
       return Response.json({ error: "The Payarc merchant account is not ready for this reader." }, { status: 503 });
     }
+    // Sign in while reserving the payment. Only send the sale once the
+    // database has confirmed the amount and created a new attempt.
+    const tokenStartedAt = performance.now();
+    const tokenResult = payarcConnectAccessToken(config)
+      .catch(() => null)
+      .then((token) => ({ token, loginMs: Math.round(performance.now() - tokenStartedAt) }));
     const { data, error } = await service.rpc("wayne_begin_payarc_connect_payment", {
       target_connection_id: connection.id, target_order_id: request.order_id, target_terminal_id: reader.id,
       target_location_id: config.locationId, terminal_serial: config.serial, request_key: request.idempotency_key,
@@ -89,15 +99,22 @@ export async function handlePayarcConnectPayment(access: CurrentAccess, request:
     const attempt = payarcConnectAttemptSchema.parse(data);
     if (data.duplicate) return stateResponse(attempt);
 
-    let token: string;
-    try { token = await payarcConnectAccessToken(config); }
-    catch {
+    const prepareMs = Math.round(performance.now() - startedAt);
+    const { token, loginMs } = await tokenResult;
+    if (!token) {
       const reason = "Payarc Connect could not sign in. Check the reader configuration.";
+      logger.warn("payarc_connect.login_failed", { payment_id: attempt.id, prepare_ms: prepareMs, login_ms: loginMs });
       const state = await saveState(service, attempt.id, { status: "failed", provider_status: "LOGIN_FAILED", failure_reason: reason });
       return stateResponse(attempt, state, reason);
     }
     try {
+      const dispatchStartedAt = performance.now();
       const sale = await sendPayarcConnectSale(config, token, attempt);
+      logger.info("payarc_connect.dispatch_timing", {
+        payment_id: attempt.id, prepare_ms: prepareMs, login_ms: loginMs,
+        dispatch_ms: Math.round(performance.now() - dispatchStartedAt),
+        outcome: sale.traceId ? "accepted" : sale.rejected ?? "unconfirmed",
+      });
       if (sale.rejected) {
         const reason = sale.rejected === "TERMINAL_NOT_ON_V3" ? "The reader needs Payarc Connect V3."
           : sale.rejected === "TERMINAL_OFFLINE" ? "The reader is offline. Check its connection, then try again."
