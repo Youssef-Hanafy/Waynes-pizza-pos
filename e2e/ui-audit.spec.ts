@@ -49,7 +49,7 @@ test('repeated section navigation, Back, refresh, offline and reconnect preserve
   await page.setViewportSize({width:1280,height:720});await boot(page);
   const nav=page.getByRole('navigation',{name:'POS sections'});
   await page.evaluate(()=>{(window as Window & {auditDocument?:string}).auditDocument='same-document';});
-  for(let i=0;i<3;i++)for(const name of ['Phone','Payments','Orders',"Today's Orders",'Customers','Deliveries','More','New Order']) {
+  for(let i=0;i<3;i++)for(const name of ['Phone','Payments',"Today's Orders",'Customers','Deliveries','More','New Order']) {
     await nav.getByRole('button',{name,exact:true}).tap();await fits(page);
     await expect(nav.getByRole('button',{name,exact:true})).toHaveAttribute('aria-current','page');
     await page.waitForTimeout(200);
@@ -169,10 +169,18 @@ test('open synthetic order and payment selection without submitting a charge',as
   await page.setViewportSize({width:1280,height:720});await boot(page);
   const order={id:'00000000-0000-4000-8000-000000008888',order_number:'AUDIT-1',daily_number:1,customer_name:'Fixture pickup',fulfillment_type:'pickup',source:'pos',status:'placed',payment_method:'test_manual',payment_status:'unpaid',total_cents:1200,paid_cents:0,placed_at:'2026-11-01T18:00:00Z',promised_at:null,ready_at:null,is_test:true};
   await page.route('**/api/pos/open-orders',r=>r.fulfill({status:200,contentType:'application/json',body:JSON.stringify([order])}));
+  const dayOrder = {
+    ...order, customer_phone: null, phone_line: null, subtotal_cents: 1200, discount_cents: 0, delivery_fee_cents: 0,
+    tax_cents: 0, tip_cents: 0, out_for_delivery_at: null, completed_at: null, cancelled_at: null, delivery_address: null,
+    special_instructions: null, taken_by: null, item_count: 1, paid_method: null, card_brand: null, card_last4: null,
+    tendered_cents: null, change_cents: null, paid_at: null,
+  };
+  await page.route(/\/api\/pos\/day-orders(?:\?.*)?$/, r => r.fulfill({ json: { day: '2026-11-01', orders: [dayOrder] } }));
   await page.route('**/api/pos/orders/*/lines',r=>r.fulfill({status:200,contentType:'application/json',body:JSON.stringify({order:{...order,discount_cents:0},lines:[{id:'00000000-0000-4000-8000-000000008889',menu_item_id:'00000000-0000-4000-8000-000000000100',variant_id:null,name:'Pizza 1',variant:null,quantity:1,unit_price_cents:1200,modifier_unit_total_cents:0,line_total_cents:1200,instructions:'',pos_line:null,modifiers:[]}]})}));
   const nav=page.getByRole('navigation',{name:'POS sections'});
-  await nav.getByRole('button',{name:'Orders',exact:true}).tap();
-  await page.getByRole('button',{name:/tap to edit/}).tap();
+  await expect(nav.getByRole('button', { name: 'Orders', exact: true })).toHaveCount(0);
+  await nav.getByRole('button', { name: "Today's Orders", exact: true }).tap();
+  await page.getByRole('button', { name: 'Edit order #1', exact: true }).tap();
   await expect(page.getByRole('complementary',{name:'Current ticket'})).toContainText('Pizza 1');
   await nav.getByRole('button',{name:'Payments',exact:true}).tap();
   await page.getByRole('button',{name:/Fixture pickup/}).tap();

@@ -85,13 +85,13 @@ function Info({ label, value }: { label: string; value: string }) { return <div 
 
 function StatusActions({ canCancel, canManage, fulfillment, orderId, status }: { canCancel: boolean; canManage: boolean; fulfillment: string; orderId: string; status: string }) {
   const handOff = nextHandOff(status, fulfillment);
-  if (!canManage && !canCancel) return null;
+  const canComplete = canManage && fulfillment === "pickup";
+  if (!canComplete && !canCancel) return null;
   return <Card className="mt-6 p-5"><h2 className="text-xl font-black">Order actions</h2><p className="mt-1 text-sm text-wayne-muted">Changes are saved with your name and time. Completed and cancelled orders are sent to Hanafy automatically.</p>
     <div className="mt-4 grid gap-5 lg:grid-cols-2">
-      {canManage ? <div className="flex flex-wrap items-start gap-3">
+      {canComplete ? <div className="flex flex-wrap items-start gap-3">
         {handOff ? <form action={changeOrderStatus}><Hidden orderId={orderId} status={status} next={handOff.status} /><Button>{handOff.label}</Button></form> : null}
         {status !== "ready" && status !== "out_for_delivery" ? <form action={changeOrderStatus}><Hidden orderId={orderId} status={status} next="completed" /><Button variant="secondary">Complete now (skip kitchen steps)</Button></form> : null}
-        {status === "ready" && fulfillment === "delivery" ? <form action={changeOrderStatus}><Hidden orderId={orderId} status={status} next="completed" /><Button variant="secondary">Delivered / completed</Button></form> : null}
       </div> : <div />}
       {canCancel ? <form action={changeOrderStatus} className="grid gap-3 rounded-xl border border-wayne-alert/30 bg-wayne-alert-soft/40 p-4"><Hidden orderId={orderId} status={status} next="cancelled" />
         <label className="grid gap-2 text-sm font-bold">Cancellation reason<input className="min-h-11 rounded-lg border border-wayne-border bg-white px-3 font-normal" maxLength={500} minLength={3} name="reason" required /></label>
