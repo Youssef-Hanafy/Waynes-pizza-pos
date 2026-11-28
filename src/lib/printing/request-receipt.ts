@@ -1,4 +1,5 @@
 import { getHardwareRuntime } from "@/stores/hardware-store";
+import { wakePrintStation } from "./release-print";
 
 /**
  * Print a customer receipt when someone asks for one (pickup and takeout
@@ -27,6 +28,7 @@ export async function requestReceipt(orderId: string): Promise<{ ok: boolean; me
       return { ok: false, message: reason };
     }
     const already = body && typeof body === "object" && (body as { status?: unknown }).status === "already_queued";
+    wakePrintStation();
     return { ok: true, message: already ? "Already on its way to the front printer." : "Sent to the front printer." };
   } catch {
     return { ok: false, message: "No connection. Try again in a moment." };

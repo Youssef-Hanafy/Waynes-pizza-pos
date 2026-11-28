@@ -161,7 +161,14 @@ export async function syncTipDrafts(): Promise<void> {
  * Read the server's copy (orders still waiting for a tip) and merge it in.
  * Called with the screens' own refresh; offline it leaves everything as is.
  */
-export async function refreshTipDrafts(): Promise<boolean> {
+let refreshing: Promise<boolean> | null = null;
+
+export function refreshTipDrafts(): Promise<boolean> {
+  if (!refreshing) refreshing = readTipDrafts().finally(() => { refreshing = null; });
+  return refreshing;
+}
+
+async function readTipDrafts(): Promise<boolean> {
   if (typeof window === "undefined") return false;
   loadTipDrafts();
   try {

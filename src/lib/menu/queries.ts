@@ -12,6 +12,8 @@ import { requestHost } from "@/lib/content/queries";
  * is the cache key, and an unknown host gets an empty menu — never another
  * business's.
  */
+export const PUBLIC_MENU_CACHE_TAG = "public-storefront-menu";
+
 export async function getPublicMenu(): Promise<PublicMenu> {
   return (await getPublicMenuResult()) ?? [];
 }
@@ -24,9 +26,15 @@ export async function getPublicMenuResult() {
 const getPublicMenuForHost = cache(async (host: string): Promise<PublicMenu | null> => {
   const environment = getPublicSupabaseEnvironment();
   const supabase = createClient(environment.NEXT_PUBLIC_SUPABASE_URL, environment.NEXT_PUBLIC_SUPABASE_ANON_KEY, {
-    auth: { autoRefreshToken: false, persistSession: false }
+    auth: { autoRefreshToken: false, persistSession: false },
+    global: {
+      fetch: (input, init) => fetch(input, {
+        ...init,
+        next: { revalidate: 30, tags: [PUBLIC_MENU_CACHE_TAG] },
+      }),
+    },
   });
-  const load = () => supabase.rpc("hanafy_public_menu", { target_hostname: host });
+  const load = () => supabase.rpc("hanafy_public_menu", { target_hostname: host }, { get: true });
   const first = await load();
   const { data, error } = first.error?.code === "57014" ? await load() : first;
   if (error) {

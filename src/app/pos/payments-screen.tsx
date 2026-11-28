@@ -12,6 +12,7 @@ import { formatCents, parseMoneyToCents } from "@/lib/menu/schemas";
 import { type OpenOrder } from "@/lib/orders/status";
 import type { CheckoutPaymentConfig } from "@/lib/payments/schemas";
 import { changeDueCents, quickCashAmounts } from "@/lib/pos/tender";
+import { wakePrintStation } from "@/lib/printing/release-print";
 import { requestReceipt } from "@/lib/printing/request-receipt";
 import { uuid } from "@/lib/uuid";
 import { ticketLabel, ticketNumber } from "@/lib/orders/ticket-number";
@@ -228,6 +229,7 @@ function PaymentPage({ order: openedOrder, shiftId, terminals, onPaid: finishPay
   }, [openedOrder, paidBefore]);
   const tipDone = useCallback((next: OpenOrder) => { setOrder(next); setTipAsked(true); }, []);
   const onPaid = useCallback((done: Done) => {
+    wakePrintStation();
     const remaining = order.total_cents - done.order.total_cents;
     if (remaining > 0) {
       lockPayment(false);
