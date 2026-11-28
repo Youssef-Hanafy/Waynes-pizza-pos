@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { CustomerScreen } from "../src/app/pos/display/customer-screen";
 import { startCustomerDisplayLink } from "../src/stores/customer-display-link";
 import { createRoot } from "react-dom/client";
-import { PaymentPrompt } from "../src/app/pos/payments-screen";
+import { PaymentPrompt, PaymentsScreen } from "../src/app/pos/payments-screen";
 import { PosItemDialog } from "../src/app/pos/item-dialog";
 import { publicMenuItemSchema } from "../src/lib/menu/schemas";
 import { openOrderSchema } from "../src/lib/orders/status";
@@ -15,8 +15,9 @@ const item = publicMenuItemSchema.parse({ id: id(2), name: "One Topping Pizza", 
 const order = openOrderSchema.parse({ id: id(1), order_number: "W000001", daily_number: 1, customer_name: "Split test", fulfillment_type: "pickup", source: "pos", status: "placed", payment_method: "cash", payment_status: "unpaid", total_cents: 3000, paid_cents: 0, placed_at: "2026-11-02T12:00:00Z", promised_at: null, ready_at: null, is_test: true });
 function Fixture() {
   const [done, setDone] = useState<unknown>(null);
-  const reader = location.pathname === "/reader";
+  const reader = ["/reader", "/reader-payments"].includes(location.pathname);
   useEffect(() => { if (reader) return startCustomerDisplayLink(); }, [reader]);
+  if (location.pathname === "/reader-payments") return <PaymentsScreen initialOrderId={order.id} keyedCardConfig={null} timeZone="America/New_York" />;
   if (location.pathname === "/tablet") return <CustomerScreen storeName="Wayne's Pizza" />;
   if (location.pathname === "/modifiers") return <><PosItemDialog initialLine={null} item={item} onAdd={setDone} onClose={() => {}} /><output>{done ? JSON.stringify(done) : ""}</output></>;
   if (location.pathname === "/online-notes" || location.pathname === "/menu-notes") {

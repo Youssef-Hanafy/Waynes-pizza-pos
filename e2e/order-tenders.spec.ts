@@ -216,7 +216,22 @@ for (const tipCents of [500, 0]) test(`PAX Pay sends the total once after the ta
     await route.fulfill({ json: { tip_cents: tipCents, total_cents: totalCents } });
   });
 
-  await page.goto("/reader");
+  let open = true;
+  let resolveSignature: () => void = () => {};
+  const signatureGate = new Promise<void>((resolve) => { resolveSignature = resolve; });
+  if (tipCents) {
+    await page.route("**/api/pos/open-orders", route => route.fulfill({ json: open ? [{
+      id: "7d000000-0000-4000-8000-000000000001", order_number: "W000001", daily_number: 1,
+      customer_name: "Display test", fulfillment_type: "pickup", source: "pos", status: "placed",
+      payment_method: "cash", payment_status: "unpaid", total_cents: 3000,
+      placed_at: "2026-11-02T12:00:00Z", promised_at: null, ready_at: null,
+    }] : [] }));
+    await page.route("**/api/pos/orders/*/signature", async route => {
+      await signatureGate;
+      await route.fulfill({ json: { saved: true } });
+    });
+  }
+  await page.goto(tipCents ? "/reader-payments" : "/reader");
   const tablet = await context.newPage();
   await tablet.goto("/tablet");
   const startCover = tablet.getByRole("button", { name: "Tap anywhere to start" });
@@ -237,14 +252,21 @@ for (const tipCents of [500, 0]) test(`PAX Pay sends the total once after the ta
   await expect.poll(() => sales.length).toBe(1);
   expect(sales[0]).toMatchObject({ expected_amount_cents: totalCents, terminal_id: readerId });
   await expect(tablet.getByText(totalLabel, { exact: true })).toBeVisible();
-  await expect(page.locator("output")).toHaveText("Order open");
   await page.getByRole("button", { name: "Cancel on reader" }).click();
   if (tipCents) {
     await expect(page.getByRole("alert")).toHaveText("Payarc has not confirmed the request on this reader. The POS cannot send a cancellation yet.");
     readerState = "captured";
     await expect(page.getByText(`Approved · ${totalLabel}`, { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Skip signature" }).click();
-    await expect(page.locator("output")).toHaveText("Finished");
+    await expect.poll(() => screenState.phase).toBe("sign");
+    answer = { request_id: screenState.request_id, kind: "signature", signature_svg: '<svg><path d="M1 1L2 2"/></svg>' };
+    await expect(page.getByText("Saving the signature…", { exact: true })).toBeVisible();
+    open = false;
+    const refreshed = page.waitForResponse(r => r.url().endsWith("/api/pos/open-orders"));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await refreshed;
+    await expect(page.getByText("Saving the signature…", { exact: true })).toBeVisible();
+    resolveSignature();
+    await expect(tablet.getByText("Thank you!", { exact: true })).toBeVisible();
   } else {
     await expect(page.getByText("Cancellation requested. Waiting for the reader to confirm.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Cancelling…" })).toBeDisabled();
