@@ -108,7 +108,7 @@ abstract class LayoutPrinter implements PrinterProvider {
     try {
       const doc = await fetchPrintDocument(orderId);
       // Fulfillment can change after the station claims the automatic slip.
-      if (doc.order.fulfillment_type !== "delivery") return { ok: true as const, jobId: "online-pickup-slip-skipped" };
+      if (doc.order.fulfillment_type !== "delivery" || doc.order.source !== "online") return { ok: true as const };
       const slip = await this.output(buildOnlineOrderSlip(doc));
       if (!slip.ok || !options.tipSlip) return slip;
       const tip = await this.output(buildTipSignatureSlip(doc));

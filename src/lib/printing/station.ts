@@ -1,4 +1,4 @@
-import { buildKitchenTicket, buildTipSignatureSlip, type PrintDocument, type PrintLayout } from "./document";
+import { buildKitchenTicket, buildReceipt, buildTipSignatureSlip, type PrintDocument, type PrintLayout } from "./document";
 import { PrinterUnavailableError, type PrinterAdapter, type PrinterJob, type PrinterReceipt } from "./adapter";
 import type { PrintQueueRepository } from "./worker";
 
@@ -10,10 +10,10 @@ import type { PrintQueueRepository } from "./worker";
  *   destination "kitchen", job kitchen_ticket  → TM-U220B, kitchen ticket
  *   destination "kitchen", job kitchen_addition → TM-U220B, only the items added to an order after its ticket printed
  *   destination "receipt", job online_order    → TM-T20III, online delivery slip (+ tip & signature slip)
- *   destination "receipt", job delivery_receipt → TM-T20III, customer receipt (register/phone delivery)
+ *   destination "receipt", job delivery_receipt → TM-T20III, customer receipt (phone delivery)
  *   destination "receipt", job receipt_request  → TM-T20III, customer receipt someone asked for
  *   destination "receipt", job drawer_kick      → cash drawer on the TM-T20III's DK port (every payment taken at the store)
- *   destination "receipt", job tip_slip         → TM-T20III, tip & signature slip for a card held for its tip
+ *   destination "receipt", job tip_slip         → TM-T20III, tip & signature slip for a phone delivery card authorization
  *
  * Three outcomes, never blurred together:
  *   printed           → job marked printed
@@ -104,8 +104,7 @@ export function createKitchenStationAdapter(options: {
 export function createOnlineOrderStationAdapter(options: {
   printer: StationPrinter;
   tipSlip: "always" | "card" | "never";
-  /** The order, for a tip & signature slip (card held for its tip). */
-  loadDocument?: (orderId: string) => Promise<PrintDocument>;
+  loadDocument: (orderId: string) => Promise<PrintDocument>;
   /** Pulse the cash drawer wired to this printer. */
   openDrawer?: () => Promise<StationResult>;
   now?: () => number;
@@ -124,19 +123,20 @@ export function createOnlineOrderStationAdapter(options: {
       if (job.job_type === "online_order") {
         return settle(await options.printer.printOnlineOrder(job.order_id, { tipSlip: tipSlipWanted(options.tipSlip, job.payload.payment_method) }));
       }
-      if (job.job_type === "delivery_receipt" || job.job_type === "receipt_request") {
+      if (job.job_type === "receipt_request") {
         return settle(await options.printer.printReceipt(job.order_id));
       }
-      if (job.job_type === "tip_slip") {
-        // Every card held for its tip gets a slip to sign and write the tip on (owner, 2026-10-13).
-        if (!options.loadDocument) throw new PrinterUnavailableError("This register can't load orders for tip slips.");
+      if (job.job_type === "delivery_receipt" || job.job_type === "tip_slip") {
         let doc: PrintDocument;
         try {
           doc = await options.loadDocument(job.order_id);
         } catch (error) {
           throw new PrinterOfflineError(error instanceof Error ? error.message : "The order could not be loaded for printing.");
         }
-        return settle(await options.printer.printLayout(buildTipSignatureSlip(doc)));
+        // Recheck the current order because fulfillment can change after the job was queued.
+        if (doc.order.fulfillment_type !== "delivery" || doc.order.source !== "phone") return {};
+        const layout = job.job_type === "delivery_receipt" ? buildReceipt(doc) : buildTipSignatureSlip(doc);
+        return settle(await options.printer.printLayout(layout));
       }
       throw new PrinterUnavailableError(`The receipt printer does not print "${job.job_type}" jobs.`);
     },

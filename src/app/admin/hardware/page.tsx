@@ -88,7 +88,7 @@ export default async function HardwarePage({ searchParams }: { searchParams: Pro
                 options={[["always", "Every online delivery"], ["card", "Only card orders"], ["never", "Never"]]} />
               <label className="flex min-h-11 items-center gap-3 self-end text-sm font-bold"><input className="h-5 w-5 shrink-0" defaultChecked={receipt.online_order_slips !== false} name="receipt_online_slips" type="checkbox" />Print online delivery receipts automatically</label>
             </div>
-            <label className="flex min-h-11 items-center gap-3 text-sm font-bold"><input className="h-5 w-5 shrink-0" defaultChecked={receipt.auto_delivery_receipts !== false} name="receipt_delivery_receipts" type="checkbox" />Print the receipt automatically for delivery orders (counter and phone)</label>
+            <label className="flex min-h-11 items-center gap-3 text-sm font-bold"><input className="h-5 w-5 shrink-0" defaultChecked={receipt.auto_delivery_receipts !== false} name="receipt_delivery_receipts" type="checkbox" />Print phone delivery receipts automatically</label>
             <p className="-mt-2 text-xs text-wayne-muted">For pickup and takeout, including online pickup, use Print receipt on the order when a customer asks for one.</p>
           </PrinterPanel>
 

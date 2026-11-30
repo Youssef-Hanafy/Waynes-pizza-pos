@@ -85,24 +85,37 @@ describe("print station", () => {
     expect(tipSlipWanted("card", "card")).toBe(true);
     expect(tipSlipWanted("never", "card")).toBe(false);
     const out = printer({ ok: true });
-    const adapter = createOnlineOrderStationAdapter({ printer: out, tipSlip: "card", now: () => now });
+    const adapter = createOnlineOrderStationAdapter({ printer: out, tipSlip: "card", loadDocument: async () => doc, now: () => now });
     await adapter.print(job({ destination: "receipt", job_type: "online_order", payload: { fulfillment_type: "delivery", payment_method: "card" } }), {});
     expect(out.printOnlineOrder).toHaveBeenCalledWith(doc.order.id, { tipSlip: true });
   });
 
-  it("prints the customer receipt for delivery orders and for receipts someone asked for", async () => {
+  it("prints phone delivery slips and manual pickup receipts", async () => {
     const out = printer({ ok: true });
-    const adapter = createOnlineOrderStationAdapter({ printer: out, tipSlip: "always", now: () => now });
+    const delivery = { ...doc, order: { ...doc.order, source: "phone", fulfillment_type: "delivery" } };
+    const adapter = createOnlineOrderStationAdapter({ printer: out, tipSlip: "always", loadDocument: async () => delivery, now: () => now });
     await adapter.print(job({ destination: "receipt", job_type: "delivery_receipt" }), {});
+    await adapter.print(job({ destination: "receipt", job_type: "tip_slip" }), {});
     await adapter.print(job({ destination: "receipt", job_type: "receipt_request", payload: { fulfillment_type: "pickup" } }), {});
-    expect(out.printReceipt).toHaveBeenCalledTimes(2);
+    expect(out.printLayout).toHaveBeenCalledTimes(2);
+    expect(out.printReceipt).toHaveBeenCalledOnce();
     expect(out.printOnlineOrder).not.toHaveBeenCalled();
+  });
+
+  it.each([["phone", "pickup"], ["pos", "delivery"]])("skips queued automatic slips for a current %s %s order", async (source, fulfillment_type) => {
+    const out = printer({ ok: true });
+    const current = { ...doc, order: { ...doc.order, source, fulfillment_type } };
+    const adapter = createOnlineOrderStationAdapter({ printer: out, tipSlip: "always", loadDocument: async () => current, now: () => now });
+    await adapter.print(job({ destination: "receipt", job_type: "delivery_receipt", payload: { fulfillment_type: "delivery" } }), {});
+    await adapter.print(job({ destination: "receipt", job_type: "tip_slip", payload: { fulfillment_type: "delivery" } }), {});
+    expect(out.printLayout).not.toHaveBeenCalled();
+    expect(out.printReceipt).not.toHaveBeenCalled();
   });
 
   it("opens the cash drawer for a payment, and drops a kick that is minutes late", async () => {
     const out = printer({ ok: true });
     const openDrawer = vi.fn().mockResolvedValue({ ok: true, jobId: "drawer-opened" });
-    const adapter = createOnlineOrderStationAdapter({ printer: out, tipSlip: "never", openDrawer, now: () => now });
+    const adapter = createOnlineOrderStationAdapter({ printer: out, tipSlip: "never", loadDocument: async () => doc, openDrawer, now: () => now });
     await expect(adapter.print(job({ destination: "receipt", job_type: "drawer_kick", created_at: "2026-09-21T17:59:30Z" }), {})).resolves.toEqual({ receiptId: "drawer-opened" });
     expect(openDrawer).toHaveBeenCalledOnce();
     await expect(adapter.print(job({ destination: "receipt", job_type: "drawer_kick", created_at: "2026-09-21T17:55:00Z" }), {})).resolves.toEqual({ receiptId: "drawer-kick-skipped-too-late" });

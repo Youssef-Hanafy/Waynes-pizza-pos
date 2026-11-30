@@ -219,9 +219,9 @@ export async function printOfflineOrder(id: string): Promise<{ printed: boolean;
       message = `Kitchen ticket did not print: ${error instanceof Error ? error.message : "the kitchen printer did not answer."} Read the order to the kitchen.`;
     }
   }
-  // A delivery's receipt goes out with the driver, as it does online (Admin → Hardware decides).
+  // A phone delivery's receipt goes out with the driver when enabled in Admin → Hardware.
   const receiptRaw = ctx.hardware.receipt_printer as Record<string, unknown>;
-  if (doc.order.fulfillment_type === "delivery" && receiptRaw.auto_delivery_receipts !== false && nativePrinter()) {
+  if (doc.order.fulfillment_type === "delivery" && doc.order.source === "phone" && receiptRaw.auto_delivery_receipts !== false && nativePrinter()) {
     try {
       const result = await createPrinterProvider("receipt", printerConfigFrom(receiptRaw)).printLayout(buildReceipt(doc));
       if (!result.ok) message += ` The delivery receipt did not print (${result.reason}).`;

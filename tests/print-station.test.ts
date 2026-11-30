@@ -130,11 +130,31 @@ describe("Phase 7 — store printers and the print station", () => {
     await expect(call("authenticated", cashierId, "public.wayne_retry_print_job($1::uuid, 'reprint please')", [first.id])).rejects.toThrow(/management permission/);
   });
 
-  it("prints the receipt by itself only for register and phone delivery orders", async () => {
+  it("queues automatic receipts for phone delivery but skips phone pickup and counter orders", async () => {
     const delivery = await onlineOrder("placed", "phone", "delivery");
     expect((await receiptJobs(delivery)).map((job) => job.job_type)).toEqual(["delivery_receipt"]);
-    const pickup = await onlineOrder("placed", "pos", "pickup");
-    expect(await receiptJobs(pickup)).toEqual([]);
+    for (const [source, fulfillment] of [["phone", "pickup"], ["pos", "pickup"], ["pos", "delivery"]]) {
+      expect(await receiptJobs(await onlineOrder("placed", source, fulfillment))).toEqual([]);
+    }
+  });
+
+  it("queues a separate authorization slip only for phone deliveries", async () => {
+    for (const [source, fulfillment, expected] of [
+      ["phone", "delivery", ["delivery_receipt", "tip_slip"]],
+      ["phone", "pickup", []],
+      ["pos", "delivery", []],
+      ["pos", "pickup", []],
+      ["online", "pickup", []],
+      ["online", "delivery", ["online_order"]],
+    ] as const) {
+      const order = await onlineOrder("placed", source, fulfillment);
+      await database.query(
+        `insert into public.payments(order_id, provider, method, amount_cents, status)
+         values ($1, 'manual', 'card', 1605, 'authorized')`,
+        [order],
+      );
+      expect((await receiptJobs(order)).map((job) => job.job_type).sort()).toEqual(expected);
+    }
   });
 
   it("queues a manual online pickup receipt once at a time and again after it printed", async () => {
@@ -148,11 +168,27 @@ describe("Phase 7 — store printers and the print station", () => {
     await expect(call("anon", null, "public.wayne_request_receipt_print($1::uuid)", [pickup])).rejects.toThrow();
   });
 
-  it("removes a pending automatic slip when an online delivery changes to pickup", async () => {
-    const order = await onlineOrder("placed", "online", "delivery");
+  it.each(["online", "phone"])("removes pending automatic slips when a %s delivery changes to pickup", async (source) => {
+    const order = await onlineOrder("placed", source, "delivery");
+    await database.query("insert into public.payments(order_id, provider, method, amount_cents, status) values ($1, 'manual', 'card', 1605, 'authorized')", [order]);
     await call("authenticated", cashierId, "public.wayne_request_receipt_print($1::uuid)", [order]);
-    await database.query("update public.orders set fulfillment_type = 'pickup', status = status where id = $1", [order]);
+    await database.query("update public.orders set fulfillment_type = 'pickup' where id = $1", [order]);
     expect((await receiptJobs(order)).map((job) => job.job_type)).toEqual(["receipt_request"]);
+  });
+
+  it("clears old pending pickup slips during migration and preserves manual requests and print history", async () => {
+    const pickup = await onlineOrder();
+    await call("authenticated", cashierId, "public.wayne_request_receipt_print($1::uuid)", [pickup]);
+    await database.query(
+      `insert into public.print_jobs(order_id, destination, job_type, status, payload) values
+       ($1, 'receipt', 'online_order', 'pending', '{}'), ($1, 'receipt', 'tip_slip', 'pending', '{}'),
+       ($1, 'receipt', 'delivery_receipt', 'printed', '{}')`,
+      [pickup],
+    );
+    await database.exec(readFileSync(resolve(directory, "20261218080000_phone_and_online_delivery_receipts_only.sql"), "utf8"));
+    expect((await receiptJobs(pickup)).map((job) => `${job.job_type}/${job.status}`).sort()).toEqual([
+      "delivery_receipt/printed", "receipt_request/pending",
+    ]);
   });
 
   it("stops queueing online delivery slips when the setting is switched off", async () => {

@@ -53,7 +53,7 @@ On the counter tablet (the Android app), open **POS → More → Print station**
 From then on:
 
 * **Every order** gets a kitchen ticket on the TM-U220B.
-* **Delivery orders** (counter and phone) also print the customer receipt on the TM-T20III for the driver. Switch: Admin → Hardware → *Print the receipt automatically for delivery orders*.
+* **Phone delivery orders** print the customer receipt on the TM-T20III for the driver when *Print phone delivery receipts automatically* is enabled in Admin → Hardware. An authorized card payment also prints a tip & signature slip.
 * For **pickup and takeout orders**, including online pickups, tap **Print receipt** on the order when a customer asks for one.
 * **Online delivery orders** print their order slip on the TM-T20III when automatic printing is enabled. The tip & signature slip follows according to its setting.
 * It happens within a second or two (Supabase Realtime), with a 20-second safety check.
