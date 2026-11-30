@@ -7,6 +7,8 @@ import { ownerId, startTipPostgres } from "./helpers/tip-postgres";
 
 const migration = "20261211080000_inherit_category_modifiers.sql";
 const sauceOverrides = "20261212080000_item_sauce_price_overrides.sql";
+const posMenuPerformance = "20261216080000_pos_menu_query_performance.sql";
+const menuPerformance = "20261215080000_public_menu_query_performance.sql";
 const categoryId = eggRollPricing.category_id;
 const large = { name: "Large", price_cents: 2000, sku: "", sort_order: 0 };
 const pizza = { ...eggRollPricing, variants: [large], modifier_groups: [] };
@@ -56,7 +58,7 @@ async function getMenuItems(id: string) {
 }
 
 beforeAll(async () => {
-  db = await startTipPostgres({ skipMigration: [migration, sauceOverrides] });
+  db = await startTipPostgres({ skipMigration: [migration, sauceOverrides, menuPerformance, posMenuPerformance] });
   await db.admin.query("update public.menu_categories set name = 'Build Your Own Pizza' where id = $1", [categoryId]);
   await createItem({ ...pizza, name: "Cheese Pizza", modifier_groups: [sauces, meats] });
   await createItem({
@@ -68,7 +70,7 @@ beforeAll(async () => {
     ],
   });
   partyPizzaId = await createItem({ ...pizza, name: "Party Pizza" });
-  for (const file of [migration, sauceOverrides]) {
+  for (const file of [migration, sauceOverrides, menuPerformance, posMenuPerformance]) {
     await db.admin.query(await readFile(`supabase/migrations/${file}`, "utf8"));
   }
 }, 60_000);
@@ -92,6 +94,23 @@ it("backfills Party Pizza with category choices in the online and POS menus", as
       item!.variants[0].id, inheritedPepperoni!.id,
     ]);
     expect(result.rows[0].cents).toBe(250);
+  }
+});
+
+it("refreshes the cached POS menu after a catalog edit", async () => {
+  const getCachedItem = async () => {
+    const result = await withOwner((client) => client.query("select public.wayne_pos_menu_cached() as menu"));
+    return publicMenuSchema.parse(result.rows[0].menu)
+      .flatMap((category) => category.items).find((item) => item.id === partyPizzaId);
+  };
+
+  expect(await getCachedItem()).toMatchObject({ name: "Party Pizza" });
+  expect(await getCachedItem()).toMatchObject({ name: "Party Pizza" });
+  try {
+    await db.admin.query("update public.menu_items set name = 'Party Pizza Special' where id = $1", [partyPizzaId]);
+    expect(await getCachedItem()).toMatchObject({ name: "Party Pizza Special" });
+  } finally {
+    await db.admin.query("update public.menu_items set name = 'Party Pizza' where id = $1", [partyPizzaId]);
   }
 });
 

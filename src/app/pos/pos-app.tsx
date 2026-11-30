@@ -34,7 +34,6 @@ import { setCustomerTipOptions, startCustomerDisplayLink } from "@/stores/custom
 import { startCustomerSaveRetry } from "@/stores/customer-autosave";
 import { TestOrdersPanel } from "./test-orders-panel";
 import { ClockButton } from "./clock-button";
-import { OpenOrdersPanel } from "./open-orders-panel";
 import { CurrentOrdersRail } from "./current-orders-rail";
 import { DayOrdersScreen } from "./day-orders-screen";
 import { CloseoutScreen } from "./closeout-screen";
@@ -58,7 +57,7 @@ import { printStationStore } from "@/stores/print-station";
 import { unsyncedTipDrafts } from "@/lib/tips/drafts";
 import { loadTipDrafts, tipDraftStore } from "@/stores/tip-drafts";
 
-type Section = "order" | "phone" | "pay" | "orders" | "today" | "customers" | "delivery" | "tips" | "closeout" | "more";
+type Section = "order" | "phone" | "pay" | "today" | "customers" | "delivery" | "tips" | "closeout" | "more";
 
 type Props = {
   menu: PublicMenu;
@@ -258,7 +257,6 @@ export function PosApp(props: Props) {
     { id: "order", label: `${draftHasContent(currentDraft) ? "Current Order" : "New Order"}${sendingCount ? ` · ${sendingCount} sending` : ""}` },
     ...(callerIdEnabled ? [{ id: "phone" as const, label: badge.waiting ? `Phone (${badge.waiting})` : "Phone" }] : []),
     { id: "pay", label: "Payments" },
-    ...(canManageOrders ? [{ id: "orders" as const, label: "Orders" }] : []),
     { id: "today", label: "Today's Orders" },
     { id: "customers", label: "Customers" },
     ...((canManageOrders && deliveryEnabled && settings.delivery_enabled) || canCloseOut ? [{ id: "delivery" as const, label: "Deliveries" }] : []),
@@ -301,7 +299,7 @@ export function PosApp(props: Props) {
         {onlineAlerts.alerts.length === 1 ? "New online order" : `${onlineAlerts.alerts.length} new online orders`}
         <span className="ml-2 font-bold">{onlineAlerts.alerts.slice(-3).map((order) => `#${ticketNumber(order)} · ${order.customer_name || "Customer"} · ${order.fulfillment_type === "delivery" ? "Delivery" : "Pickup"} · ${formatCents(order.total_cents)}`).join("   |   ")}</span>
       </p>
-      <Button onClick={() => { const delivery = onlineAlerts.alerts.every((order) => order.fulfillment_type === "delivery") && deliveryEnabled && settings.delivery_enabled; onlineAlerts.acknowledge(); setPayFocus(null); setSection(delivery ? "delivery" : "orders"); }} size="sm" variant="brand">View</Button>
+      <Button onClick={() => { const delivery = onlineAlerts.alerts.every((order) => order.fulfillment_type === "delivery") && deliveryEnabled && settings.delivery_enabled; onlineAlerts.acknowledge(); setPayFocus(null); setSection(delivery ? "delivery" : "today"); }} size="sm" variant="brand">View</Button>
       <Button onClick={onlineAlerts.acknowledge} size="sm" variant="secondary">Got it</Button>
     </div> : null}
     <OfflineOrdersBar />
@@ -314,7 +312,7 @@ export function PosApp(props: Props) {
     </nav>
 
     {section === "order" ? <div className="flex min-h-0 flex-1">
-      <CurrentOrdersRail canSeeOrders={canManageOrders} onOpenOrders={() => { setPayFocus(null); setSection(canManageOrders ? "orders" : "today"); }} onPay={takePayment} />
+      <CurrentOrdersRail canSeeOrders={canManageOrders} onOpenOrders={() => { setPayFocus(null); setSection("today"); }} onPay={takePayment} />
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <OrderScreen canManageDiscount={canManageDiscount} keyedCardConfig={keyedCardConfig} menu={menu} onOpenPhone={() => { if (callerIdEnabled) setSection("phone"); }} settings={settings} />
       </div>
@@ -331,7 +329,6 @@ export function PosApp(props: Props) {
       orderActions.addToOrder({ id: order.id, order_number: order.order_number, daily_number: order.daily_number, customer_name: order.customer_name, fulfillment_type: order.fulfillment_type, source: order.source, paid: order.paid_cents > 0 || order.payment_status === "paid" || order.payment_status === "authorized" });
       setPayFocus(null); setSection("order");
     }} onEdit={(order) => { void editOrder(order.id); }} onPay={takePayment} timeZone={settings.timezone} /> : null}
-    {section === "orders" && canManageOrders ? <div className="min-h-0 flex-1 overflow-y-auto p-4"><OpenOrdersPanel inline onEdit={(orderId) => { void editOrder(orderId); }} onPay={takePayment} timeZone={settings.timezone} /></div> : null}
     {(section === "delivery" || section === "tips") && (canCloseOut || (canManageOrders && deliveryEnabled && settings.delivery_enabled)) ? <DeliveriesScreen canProcessCards={canCloseOut} dispatchEnabled={canManageOrders && deliveryEnabled && settings.delivery_enabled} storeName={settings.store_name || workspaceName} timeZone={settings.timezone} /> : null}
     {section === "customers" ? <CustomersScreen focus={customerFocus} key={customerFocus?.id ?? "search"} onStartOrder={startCustomerOrder} timeZone={settings.timezone} /> : null}
     {section === "closeout" && canCloseOut ? <CloseoutScreen onOpenTips={() => setSection("delivery")} storeName={settings.store_name || workspaceName} tipPayoutName={settings.tip_payout_name || "the owner"} /> : null}
@@ -342,7 +339,7 @@ export function PosApp(props: Props) {
 /** A screen's name on the Back / Forward buttons. */
 function sectionName(section: string) {
   const names: Record<string, string> = {
-    order: "New Order", phone: "Phone", pay: "Payments", orders: "Orders", today: "Today's Orders", customers: "Customers",
+    order: "New Order", phone: "Phone", pay: "Payments", today: "Today's Orders", customers: "Customers",
     delivery: "Deliveries", tips: "Deliveries", closeout: "Close Out", more: "More",
   };
   return names[section] ?? section;

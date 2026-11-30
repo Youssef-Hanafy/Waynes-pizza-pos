@@ -168,6 +168,57 @@ test("checkout preserves item notes and submits order notes", async ({ page }) =
   expect(payload).toMatchObject({ special_instructions: "Call before delivery", items: [{ special_instructions: "Please add extra cheese" }] });
 });
 
+test("checkout recovers when Payarc card entry never returns a token", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(() => localStorage.setItem("wayne-cart-v2", JSON.stringify([{
+    line_id: "payarc-line", menu_item_id: "7d000000-0000-4000-8000-000000000002", variant_id: null, quantity: 1, special_instructions: "",
+    modifiers: [{ choice_id: "7d000000-0000-4000-8000-000000000004", quantity: 1 }],
+  }])));
+  let forms = 0;
+  let sales = 0;
+  await page.route("https://testportal.payarc.net/js/iframeprocess.js", route => {
+    const form = ++forms;
+    return route.fulfill({ contentType: "application/javascript", body: `
+      function initPayarcTokenizer(_clientId, settings) {
+        window.settings = settings;
+        const frame = document.createElement('iframe');
+        frame.srcdoc = '<input aria-label="Mock Payarc field">';
+        document.getElementById('number').appendChild(frame);
+        document.getElementById('tokenize').dataset.uuid = 'session';
+      }
+      function getPayarcToken() {
+        if (${form} === 1) {
+          setTimeout(() => window.settings.TOKEN_CALLBACK.success({ response: '{"token":"old-token"}' }), 31000);
+          return;
+        }
+        window.settings.TOKEN_CALLBACK.success({ response: '{"token":"fresh-token"}' });
+      }
+    ` });
+  });
+  await page.route("**/api/payments/card", route => {
+    sales++;
+    expect(route.request().postDataJSON().payment.source_id).toBe("fresh-token");
+    return route.fulfill({ status: 201, json: {
+      id: "7d000000-0000-4000-8000-000000000010", public_access_token: "7d000000-0000-4000-8000-000000000011",
+      order_number: "W000010", total_cents: 1070, payment_status: "captured",
+    } });
+  });
+  await page.goto("/online-payarc");
+  await page.getByLabel("First name").fill("Pat");
+  await page.getByLabel("Last name").fill("Customer");
+  await page.getByRole("textbox", { name: "Phone", exact: true }).fill("5085550144");
+  const field = page.frameLocator('iframe[title="Secure Payarc card details"]').frameLocator("#number iframe").getByRole("textbox");
+  await expect(field).toBeVisible();
+  const pay = page.getByRole("button", { name: /^Pay .* and place order$/ });
+  await pay.click();
+  await page.clock.runFor(31_100);
+  await expect.poll(() => forms, { timeout: 3000 }).toBe(2);
+  expect(sales).toBe(0);
+  await expect(field).toBeVisible();
+  await pay.click();
+  await expect.poll(() => sales).toBe(1);
+});
+
 for (const tipCents of [500, 0]) test(`PAX Pay sends the total once after the tablet chooses ${tipCents ? "$5" : "No tip"}`, async ({ page, context }) => {
   const readerId = "7d000000-0000-4000-8000-000000000030";
   const paymentId = "7d000000-0000-4000-8000-000000000031";
@@ -216,7 +267,22 @@ for (const tipCents of [500, 0]) test(`PAX Pay sends the total once after the ta
     await route.fulfill({ json: { tip_cents: tipCents, total_cents: totalCents } });
   });
 
-  await page.goto("/reader");
+  let open = true;
+  let resolveSignature: () => void = () => {};
+  const signatureGate = new Promise<void>((resolve) => { resolveSignature = resolve; });
+  if (tipCents) {
+    await page.route("**/api/pos/open-orders", route => route.fulfill({ json: open ? [{
+      id: "7d000000-0000-4000-8000-000000000001", order_number: "W000001", daily_number: 1,
+      customer_name: "Display test", fulfillment_type: "pickup", source: "pos", status: "placed",
+      payment_method: "cash", payment_status: "unpaid", total_cents: 3000,
+      placed_at: "2026-11-02T12:00:00Z", promised_at: null, ready_at: null,
+    }] : [] }));
+    await page.route("**/api/pos/orders/*/signature", async route => {
+      await signatureGate;
+      await route.fulfill({ json: { saved: true } });
+    });
+  }
+  await page.goto(tipCents ? "/reader-payments" : "/reader");
   const tablet = await context.newPage();
   await tablet.goto("/tablet");
   const startCover = tablet.getByRole("button", { name: "Tap anywhere to start" });
@@ -237,14 +303,21 @@ for (const tipCents of [500, 0]) test(`PAX Pay sends the total once after the ta
   await expect.poll(() => sales.length).toBe(1);
   expect(sales[0]).toMatchObject({ expected_amount_cents: totalCents, terminal_id: readerId });
   await expect(tablet.getByText(totalLabel, { exact: true })).toBeVisible();
-  await expect(page.locator("output")).toHaveText("Order open");
   await page.getByRole("button", { name: "Cancel on reader" }).click();
   if (tipCents) {
     await expect(page.getByRole("alert")).toHaveText("Payarc has not confirmed the request on this reader. The POS cannot send a cancellation yet.");
     readerState = "captured";
     await expect(page.getByText(`Approved · ${totalLabel}`, { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Skip signature" }).click();
-    await expect(page.locator("output")).toHaveText("Finished");
+    await expect.poll(() => screenState.phase).toBe("sign");
+    answer = { request_id: screenState.request_id, kind: "signature", signature_svg: '<svg><path d="M1 1L2 2"/></svg>' };
+    await expect(page.getByText("Saving the signature…", { exact: true })).toBeVisible();
+    open = false;
+    const refreshed = page.waitForResponse(r => r.url().endsWith("/api/pos/open-orders"));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await refreshed;
+    await expect(page.getByText("Saving the signature…", { exact: true })).toBeVisible();
+    resolveSignature();
+    await expect(tablet.getByText("Thank you!", { exact: true })).toBeVisible();
   } else {
     await expect(page.getByText("Cancellation requested. Waiting for the reader to confirm.")).toBeVisible();
     await expect(page.getByRole("button", { name: "Cancelling…" })).toBeDisabled();

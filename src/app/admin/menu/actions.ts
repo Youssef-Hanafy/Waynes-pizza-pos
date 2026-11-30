@@ -1,6 +1,7 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, updateTag } from "next/cache";
+import { PUBLIC_MENU_CACHE_TAG } from "@/lib/menu/queries";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requirePermission } from "@/lib/auth/access";
@@ -396,6 +397,7 @@ async function removeUploadedImage(path: string) {
   await supabase.storage.from("wayne-menu").remove([path]);
 }
 function revalidateMenu() {
+  updateTag(PUBLIC_MENU_CACHE_TAG);
   revalidatePath("/");
   revalidatePath("/menu");
   revalidatePath("/pos");

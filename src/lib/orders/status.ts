@@ -18,13 +18,9 @@ export const orderTransitionSchema = z
   });
 export type OrderTransition = z.infer<typeof orderTransitionSchema>;
 
-export type HandOffAction = { status: "out_for_delivery" | "completed"; label: string };
-
-/** The normal next counter/driver step once the kitchen has finished an order. */
-export function nextHandOff(status: string, fulfillment: string): HandOffAction | null {
-  if (status === "ready") return fulfillment === "delivery" ? { status: "out_for_delivery", label: "Out for delivery" } : { status: "completed", label: "Picked up" };
-  if (status === "out_for_delivery") return { status: "completed", label: "Delivered" };
-  return null;
+/** A ready pickup can be handed to the customer from the kitchen or order detail. */
+export function nextHandOff(status: string, fulfillment: string): { status: "completed"; label: string } | null {
+  return status === "ready" && fulfillment === "pickup" ? { status: "completed", label: "Picked up" } : null;
 }
 
 export function isOpenOrderStatus(status: string): status is OpenOrderStatus {

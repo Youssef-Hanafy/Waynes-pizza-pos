@@ -4,10 +4,10 @@ import { isOpenOrderStatus, nextHandOff, orderTransitionSchema, transitionErrorM
 const id = "58000000-0000-4000-8000-000000000001";
 
 describe("order hand-off rules", () => {
-  it("hands ready pickup orders to the customer and ready delivery orders to a driver", () => {
+  it("hands off ready pickups and leaves deliveries to dispatch", () => {
     expect(nextHandOff("ready", "pickup")).toEqual({ status: "completed", label: "Picked up" });
-    expect(nextHandOff("ready", "delivery")).toEqual({ status: "out_for_delivery", label: "Out for delivery" });
-    expect(nextHandOff("out_for_delivery", "delivery")).toEqual({ status: "completed", label: "Delivered" });
+    expect(nextHandOff("ready", "delivery")).toBeNull();
+    expect(nextHandOff("out_for_delivery", "delivery")).toBeNull();
     expect(nextHandOff("in_kitchen", "pickup")).toBeNull();
     expect(nextHandOff("completed", "pickup")).toBeNull();
   });

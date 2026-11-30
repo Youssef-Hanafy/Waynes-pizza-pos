@@ -102,10 +102,10 @@ select is((select status from public.orders where id=current_setting('phase10.or
 set local role authenticated;
 select set_config('request.jwt.claim.sub','5a000000-0000-4000-8000-000000000002',true);
 select throws_ok(format($$select public.wayne_driver_update_delivery(%L,'delivered')$$,current_setting('phase10.order_id')),'22023','Record the cash collected at the door before completing this delivery','delivery without recording cash is refused while money is owed');
-select lives_ok(format($$select public.wayne_driver_update_delivery(%L,'delivered',%s,'Handed to the customer')$$,current_setting('phase10.order_id'),current_setting('phase10.total')),'driver completes the delivery with cash');
+select lives_ok(format($$select public.wayne_driver_update_delivery(%L,'delivered',%s,'Handed to the customer')$$,current_setting('phase10.order_id'),current_setting('phase10.total')),'driver records the drop-off and cash');
 
 reset role;
-select is((select status from public.orders where id=current_setting('phase10.order_id')::uuid),'completed','delivery completes the order');
+select is((select status from public.orders where id=current_setting('phase10.order_id')::uuid),'out_for_delivery','driver drop-off leaves the order open for tip review and cash-out');
 select is((select payment_status from public.orders where id=current_setting('phase10.order_id')::uuid),'paid','cash at the door marks the order paid');
 select is((select payment_method from public.orders where id=current_setting('phase10.order_id')::uuid),'cash','the order records how it was actually paid');
 select is((select count(*)::integer from public.payments where order_id=current_setting('phase10.order_id')::uuid and method='cash' and provider='cash_on_delivery'),1,'cash collected is written to the payment ledger');

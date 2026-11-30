@@ -4,7 +4,7 @@ import { SiteHeader } from "@/components/site/site-header";
 import { getStoreSettings, storefrontSettings } from "@/lib/content/queries";
 import { brandNames } from "@/lib/content/schemas";
 import { isOnlineOrderingAvailable } from "@/lib/payments/queries";
-import { getPublicMenu } from "@/lib/menu/queries";
+import { getPublicMenuResult } from "@/lib/menu/queries";
 import { OrderMenuClient } from "./order-menu-client";
 
 export const dynamic = "force-dynamic";
@@ -29,7 +29,7 @@ export default async function MenuPage({
 }) {
   const [settings, menu, params] = await Promise.all([
     storefrontSettings("online_ordering"),
-    getPublicMenu(),
+    getPublicMenuResult(),
     searchParams,
   ]);
   const fulfillment = params.fulfillment === "delivery" ? "delivery" : "pickup";
@@ -53,7 +53,7 @@ export default async function MenuPage({
             </div>
           </div>
         </section>
-        {menu.length ? (
+        {menu?.length ? (
           <OrderMenuClient
             initialFulfillment={fulfillment}
             initialItemId={params.item}
@@ -68,12 +68,13 @@ export default async function MenuPage({
         ) : (
           <div className="mx-auto max-w-2xl px-5 py-24 text-center">
             <h2 className="font-display text-3xl font-black">
-              The online menu is being prepared.
+              {menu === null ? "The online menu couldn't load." : "The online menu is being prepared."}
             </h2>
             <p className="mt-3 text-wayne-muted">
               Please call {settings.public_phone || settings.store_name} for current
               selections.
             </p>
+            {menu === null ? <a className="mt-4 inline-block font-bold underline" href={`/menu?fulfillment=${fulfillment}`}>Try again</a> : null}
           </div>
         )}
       </main>

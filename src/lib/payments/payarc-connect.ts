@@ -61,6 +61,7 @@ const attemptSchema = z.object({
   terminal_checkout_id: z.uuid().nullable(),
   status: z.enum(["pending", "captured", "failed", "voided"]),
   amount_cents: z.number().int().positive(),
+  failure_reason: z.string().nullable().optional(),
   metadata: z.object({
     payarc_connect_ref: z.string().regex(/^[a-f0-9]{16}$/),
     payarc_connect_tip_cents: z.number().int().nonnegative(),
@@ -190,11 +191,16 @@ export async function sendPayarcConnectSale(config: PayarcConnectConfig, token: 
   const send = () => connectRequest(config, token, "/transactions/sale", attempt.id, payload).catch(() => null);
   const reply = await send();
   const outcome = connectSaleOutcome(reply);
-  if (outcome.traceId || outcome.rejected) return outcome;
+  if (outcome.traceId) return outcome;
+  // Payarc did not dispatch this command or consume its key. Retry it once.
+  if (outcome.rejected === "TERMINAL_STATUS_UNAVAILABLE") return connectSaleOutcome(await send());
+  if (outcome.rejected) return outcome;
   const proxyRejected = reply?.httpStatus === 403 && reply.body && typeof reply.body === "object" && "cloudflare_error" in reply.body;
   if (!reply || reply.ok || reply.httpStatus >= 500 || [408, 429].includes(reply.httpStatus) || proxyRejected) {
     // The terminal transaction ID, exact payload and idempotency key must stay identical.
-    return connectSaleOutcome(await send());
+    const retry = connectSaleOutcome(await send());
+    // A rejection now does not prove the first request was never dispatched.
+    return retry.traceId ? retry : {};
   }
   return outcome;
 }
