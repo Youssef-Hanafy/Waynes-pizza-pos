@@ -26,7 +26,8 @@ type Item = {
   special_ends_on: string | null;
   special_pickup: boolean;
   special_delivery: boolean;
-  special_online: boolean;
+  special_online_pickup: boolean;
+  special_online_delivery: boolean;
   special_source_item_id: string | null;
   special_bundle: BundleComponent[] | null;
   menu_revision: number;
@@ -40,7 +41,7 @@ export default async function SpecialsPage({ searchParams }: { searchParams: Pro
   const supabase = await createServerSupabaseClient();
   const [{ data: itemData, error: itemError }, { data: categoryData, error: categoryError }, params, settings] = await Promise.all([
     supabase.from("menu_items")
-      .select("id,category_id,name,base_price_cents,pos_visible,sold_out,special,special_note,special_ends_on,special_pickup,special_delivery,special_online,special_source_item_id,special_bundle,menu_revision,menu_item_variants(id,name,price_cents,sort_order,active,archived_at)")
+      .select("id,category_id,name,base_price_cents,pos_visible,sold_out,special,special_note,special_ends_on,special_pickup,special_delivery,special_online_pickup,special_online_delivery,special_source_item_id,special_bundle,menu_revision,menu_item_variants(id,name,price_cents,sort_order,active,archived_at)")
       .is("archived_at", null).order("sort_order").order("name"),
     supabase.from("menu_categories").select("id,name").is("archived_at", null).order("sort_order").order("name"),
     searchParams,
@@ -110,7 +111,7 @@ export default async function SpecialsPage({ searchParams }: { searchParams: Pro
                     <h3 className="text-xl font-black">⭐ {item.name} <span className="rounded-lg bg-wayne-red px-2 py-0.5 text-sm font-black uppercase tracking-wide text-white">Special</span></h3>
                     <p className="mt-1 text-sm font-bold">
                       {ended ? <span className="text-wayne-alert">Ended {item.special_ends_on}</span> : item.special_ends_on ? `Runs through ${item.special_ends_on}` : "No end date"}
-                      {" · "}{[item.special_pickup && "Pickup", item.special_delivery && "Delivery", item.special_online && "Online"].filter(Boolean).join(", ")}
+                      {" · "}{[item.special_pickup && "Pickup (POS)", item.special_delivery && "Delivery (POS)", item.special_online_pickup && "Online Pickup", item.special_online_delivery && "Online Delivery"].filter(Boolean).join(", ")}
                       {item.sold_out ? " · Sold out" : ""}
                     </p>
                     {blockedParts.length ? <p className="mt-1 text-sm font-semibold text-wayne-alert">{blockedParts.map((part) => part.name).join(", ")} unavailable</p> : null}
@@ -126,7 +127,7 @@ export default async function SpecialsPage({ searchParams }: { searchParams: Pro
                   <BundleForm key={item.menu_revision} options={options} initial={{
                     id: item.id, revision: item.menu_revision, name: item.name, price: (item.base_price_cents / 100).toFixed(2),
                     endsOn: item.special_ends_on, components: item.special_bundle,
-                    special_pickup: item.special_pickup, special_delivery: item.special_delivery, special_online: item.special_online, sold_out: item.sold_out,
+                    special_pickup: item.special_pickup, special_delivery: item.special_delivery, special_online_pickup: item.special_online_pickup, special_online_delivery: item.special_online_delivery, sold_out: item.sold_out,
                   }} />
                 </details> : <>
                   <SpecialPrices regular={regularFor.get(item.id) ?? null} special={item} variants={variants} />

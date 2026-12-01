@@ -6,7 +6,7 @@ import { requestHost } from "@/lib/content/queries";
 import { logger } from "@/lib/logging/logger";
 import { getPublicSupabaseEnvironment } from "@/lib/supabase/env";
 
-/** A special on the website's Offers page (Admin → Menu → Specials, "Show on the website"). */
+/** A special on the website's Offers page (Admin → Menu → Specials). */
 export const publicSpecialSchema = z.object({
   id: z.uuid(),
   name: z.string(),
@@ -17,6 +17,8 @@ export const publicSpecialSchema = z.object({
   price_cents: z.number().int(),
   size_count: z.number().int(),
   ends_on: z.string().nullable(),
+  online_pickup: z.boolean(),
+  online_delivery: z.boolean(),
 });
 export type PublicSpecial = z.infer<typeof publicSpecialSchema>;
 

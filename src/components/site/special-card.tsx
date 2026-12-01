@@ -19,7 +19,10 @@ export function SpecialCard({ special }: { special: PublicSpecial }) {
         {special.description ? <p className="mt-2 flex-1 text-sm leading-6 text-wayne-muted">{special.description}</p> : <span className="flex-1" />}
         <div className="mt-4 flex items-center justify-between gap-3 border-t border-wayne-border pt-4">
           <span className="text-2xl font-black text-wayne-ink">{special.size_count > 1 ? "From " : ""}{formatCents(special.price_cents)}</span>
-          <Link className="rounded-xl bg-wayne-red px-4 py-2 font-black text-white hover:opacity-90" href={`/menu?item=${special.id}`}>Order now</Link>
+          <div className="flex flex-wrap justify-end gap-2">
+            {special.online_pickup ? <Link className="rounded-xl bg-wayne-red px-4 py-2 font-black text-white hover:opacity-90" href={`/menu?fulfillment=pickup&item=${special.id}`}>Order for pickup</Link> : null}
+            {special.online_delivery ? <Link className="rounded-xl bg-wayne-red px-4 py-2 font-black text-white hover:opacity-90" href={`/menu?fulfillment=delivery&item=${special.id}`}>Order for delivery</Link> : null}
+          </div>
         </div>
       </div>
     </article>

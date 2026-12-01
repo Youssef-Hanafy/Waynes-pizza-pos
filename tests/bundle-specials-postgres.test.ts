@@ -132,7 +132,7 @@ it("sells a delivery and online bundle through its selected channels", async () 
     .toMatchObject({ special: true, special_pickup: false, special_delivery: true });
   const customerMenu = publicMenuSchema.parse(await rpc("public.wayne_public_menu()"));
   expect(customerMenu.flatMap((category) => category.items).find((item) => item.id === id))
-    .toMatchObject({ special: true, special_bundle: expect.any(Array) });
+    .toMatchObject({ special: true, special_bundle: expect.any(Array), special_online_pickup: true, special_online_delivery: true });
   await expect(ring(id)).rejects.toThrow(/unavailable/i);
   const order = await ring(fries);
   await db.admin.query("update public.orders set fulfillment_type = 'delivery' where id = $1", [order.id]);
@@ -158,4 +158,31 @@ it("creates an online single-item special and keeps its original price and stock
   const updated = publicMenuSchema.parse(await rpc("public.wayne_pos_menu_cached()")).flatMap((category) => category.items);
   expect(updated.find((item) => item.id === id)).toMatchObject({ special: true, sold_out: true, special_pickup: true });
   expect(updated.find((item) => item.id === pizza)).toMatchObject({ sold_out: false, base_price_cents: 1200 });
+});
+
+
+it("publishes delivery-only and pickup-only availability and enforces it at online checkout", async () => {
+  const id = await rpc<string>("public.wayne_save_bundle_special($1, $2)", [null, {
+    name: "Online delivery only", price_cents: 2799, components: mixed,
+    special_pickup: false, special_delivery: false, special_online_pickup: false, special_online_delivery: true,
+  }]);
+  const { id: pickup } = await rpc<{ id: string }>(
+    "public.wayne_save_special($1, $2, null, false, false, true, false, false)", [soda, "Online pickup only"],
+  );
+  const offers = await rpc<object[]>("public.hanafy_public_specials($1)", ["www.waynespizzaofworcester.com"]);
+  expect(offers).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id, online_pickup: false, online_delivery: true }),
+    expect.objectContaining({ id: pickup, online_pickup: true, online_delivery: false }),
+  ]));
+  const submit = (itemId: string, fulfillment: "pickup" | "delivery") => db.admin.query(
+    "select public.wayne_create_test_order($1) as value", [{
+      idempotency_key: randomUUID(), fulfillment_type: fulfillment, first_name: "Special", last_name: "Customer",
+      phone: "5085550111", items: [line(itemId)],
+      address: { address1: "1 Test St", city: "Worcester", state: "MA", postal_code: "01604" },
+    }],
+  );
+  await expect(submit(id, "pickup")).rejects.toThrow(/unavailable/i);
+  await expect(submit(pickup, "delivery")).rejects.toThrow(/unavailable/i);
+  await expect(submit(id, "delivery")).resolves.toHaveProperty("rowCount", 1);
+  await expect(submit(pickup, "pickup")).resolves.toHaveProperty("rowCount", 1);
 });

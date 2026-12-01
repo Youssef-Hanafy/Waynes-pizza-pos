@@ -1,5 +1,7 @@
 "use client";
 
+import { isAvailableForOnlineFulfillment } from "@/lib/menu/availability";
+
 import Link from "next/link";
 import {
   type FormEvent,
@@ -105,6 +107,10 @@ export function CheckoutClient({
       setReady(true);
     });
   }, []);
+  const cartHasUnavailableItems = cart.some((line) => {
+    const item = findMenuItem(menu, line.menu_item_id);
+    return !item || !isAvailableForOnlineFulfillment(item, fulfillment);
+  });
   const subtotal = cartSubtotalCents(menu, cart);
   const deliveryFee =
     fulfillment === "delivery" ? settings.delivery_fee_cents : 0;
@@ -134,6 +140,7 @@ export function CheckoutClient({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (cartHasUnavailableItems) return;
     setError("");
     setPending(true);
     const form = new FormData(event.currentTarget);
@@ -558,6 +565,11 @@ export function CheckoutClient({
             minimum.
           </p>
         ) : null}
+        {cartHasUnavailableItems ? (
+          <p className="mt-4 rounded-lg bg-wayne-alert-soft p-3 text-sm font-bold text-wayne-alert" role="alert">
+            Some items are unavailable for {fulfillment}. Edit your cart or switch the order type.
+          </p>
+        ) : null}
         {error ? (
           <p
             aria-live="polite"
@@ -571,6 +583,7 @@ export function CheckoutClient({
           disabled={
             pending ||
             !enabled ||
+            cartHasUnavailableItems ||
             subtotal < minimum ||
             (Boolean(paymentConfig) && !cardReady)
           }

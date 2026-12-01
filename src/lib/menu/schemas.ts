@@ -151,6 +151,8 @@ export const publicMenuItemSchema = z.object({
   special_pickup: z.boolean().optional(),
   special_delivery: z.boolean().optional(),
   special_item: z.boolean().optional(),
+  special_online_pickup: z.boolean().optional(),
+  special_online_delivery: z.boolean().optional(),
   special_bundle: z.array(bundleComponentSchema).nullish(),
   /** POS: adds itself to the ticket once its first option group is filled, e.g. One Topping Pizza (owner, 2026-10-19). */
   pos_auto_add: z.boolean().optional(),

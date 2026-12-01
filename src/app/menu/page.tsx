@@ -5,6 +5,8 @@ import { getStoreSettings, storefrontSettings } from "@/lib/content/queries";
 import { brandNames } from "@/lib/content/schemas";
 import { isOnlineOrderingAvailable } from "@/lib/payments/queries";
 import { getPublicMenuResult } from "@/lib/menu/queries";
+import { isAvailableForOnlineFulfillment } from "@/lib/menu/availability";
+import { findMenuItem } from "@/lib/orders/cart";
 import { OrderMenuClient } from "./order-menu-client";
 
 export const dynamic = "force-dynamic";
@@ -32,7 +34,14 @@ export default async function MenuPage({
     getPublicMenuResult(),
     searchParams,
   ]);
-  const fulfillment = params.fulfillment === "delivery" ? "delivery" : "pickup";
+  const item = params.item && menu ? findMenuItem(menu, params.item) : undefined;
+  const requested = params.fulfillment === "delivery" ? "delivery" : "pickup";
+  const alternate = requested === "pickup" ? "delivery" : "pickup";
+  const supports = (mode: "pickup" | "delivery") =>
+    (mode === "pickup" ? settings.pickup_enabled : settings.delivery_enabled)
+      && (!item || isAvailableForOnlineFulfillment(item, mode));
+  const fulfillment = supports(requested) ? requested : supports(alternate) ? alternate : requested;
+  const initialItemId = item && supports(fulfillment) ? item.id : undefined;
   const orderingOpen = await isOnlineOrderingAvailable(settings);
   return (
     <div className="storefront flex min-h-screen flex-col">
@@ -56,7 +65,7 @@ export default async function MenuPage({
         {menu?.length ? (
           <OrderMenuClient
             initialFulfillment={fulfillment}
-            initialItemId={params.item}
+            initialItemId={initialItemId}
             pickupMinutes={settings.pickup_prep_minutes}
             deliveryMinutes={settings.delivery_estimate_minutes}
             menu={menu}

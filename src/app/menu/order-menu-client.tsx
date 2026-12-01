@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { SiteIcon } from "@/components/site/site-icon";
 import { MenuImage } from "@/components/site/menu-image";
 import { Button } from "@/components/ui/button";
-import { isMenuItemAvailableNow } from "@/lib/menu/availability";
+import { isAvailableForOnlineFulfillment, isMenuItemAvailableNow } from "@/lib/menu/availability";
 import {
   countedPortions,
   groupSizeRule,
@@ -66,24 +66,24 @@ export function OrderMenuClient({
 }: Props) {
   const router = useRouter();
   const brand = useStorefrontBrand();
-  const [fulfillment, setFulfillment] = useState<Fulfillment>(
-    initialFulfillment === "delivery" && deliveryEnabled
-      ? "delivery"
-      : pickupEnabled
-        ? "pickup"
-        : "delivery",
-  );
+  const [fulfillment, setFulfillment] = useState(initialFulfillment);
   const [cart, setCart] = useState<CartLine[]>([]);
   const [hydrated, setHydrated] = useState(false);
-  const [selected, setSelected] = useState<MenuItem | null>(() =>
-    initialItemId ? (findMenuItem(menu, initialItemId) ?? null) : null,
-  );
+  const [selected, setSelected] = useState<MenuItem | null>(() => {
+    const item = initialItemId ? findMenuItem(menu, initialItemId) : undefined;
+    return item && isAvailableForOnlineFulfillment(item, initialFulfillment) ? item : null;
+  });
   const [query, setQuery] = useState("");
   const [activeCategory, setActiveCategory] = useState(menu[0]?.id ?? "");
   const [announcement, setAnnouncement] = useState("");
   const normalizedQuery = query.trim().toLowerCase();
+  const fulfillmentMenu = useMemo(() => menu.map((category) => ({
+    ...category,
+    items: category.items.filter((item) => isAvailableForOnlineFulfillment(item, fulfillment)),
+  })).filter((category) => category.items.length), [menu, fulfillment]);
+  const visibleCategory = fulfillmentMenu.find((category) => category.id === activeCategory) ?? fulfillmentMenu[0];
   const visibleMenu = normalizedQuery
-    ? menu
+    ? fulfillmentMenu
         .map((category) => ({
           ...category,
           items: category.items.filter((item) =>
@@ -93,7 +93,7 @@ export function OrderMenuClient({
           ),
         }))
         .filter((category) => category.items.length)
-    : menu.filter((category) => category.id === activeCategory);
+    : visibleCategory ? [visibleCategory] : [];
   useEffect(() => {
     function followHash() {
       const id = window.location.hash.replace("#category-", "");
@@ -139,10 +139,19 @@ export function OrderMenuClient({
   const fulfillmentAvailable =
     fulfillment === "pickup" ? pickupEnabled : deliveryEnabled;
   const canCheckout = orderingOpen && fulfillmentAvailable;
+  const cartHasUnavailableItems = cart.some((line) => {
+    const item = findMenuItem(menu, line.menu_item_id);
+    return !item || !isAvailableForOnlineFulfillment(item, fulfillment);
+  });
   const subtotal = cartSubtotalCents(menu, cart);
   const itemCount = cart.reduce((sum, line) => sum + line.quantity, 0);
   function changeFulfillment(next: Fulfillment) {
+    if (next === fulfillment) return;
     setFulfillment(next);
+    if (selected && !isAvailableForOnlineFulfillment(selected, next)) {
+      setSelected(null);
+      setEditingLine(null);
+    }
     // Delivery and pickup ask for different things, so the question is open again.
     setGateManual(null);
     router.replace(`/menu?fulfillment=${next}`, { scroll: false });
@@ -269,9 +278,9 @@ export function OrderMenuClient({
         <div className="menu-category-board">
           <p>Pick a category</p>
           <div className="menu-category-cards">
-            {menu.map((category) => (
+            {fulfillmentMenu.map((category) => (
               <button
-                aria-pressed={!query && activeCategory === category.id}
+                aria-pressed={!query && visibleCategory?.id === category.id}
                 className="menu-category-card"
                 key={category.id}
                 onClick={() => chooseCategory(category.id)}
@@ -295,10 +304,10 @@ export function OrderMenuClient({
           </div>
         </div>
         <nav aria-label="Menu categories" className="menu-category-nav">
-          {menu.map((category) => (
+          {fulfillmentMenu.map((category) => (
             <button
               type="button"
-              aria-pressed={!query && activeCategory === category.id}
+              aria-pressed={!query && visibleCategory?.id === category.id}
               key={category.id}
               onClick={() => chooseCategory(category.id)}
             >
@@ -421,6 +430,9 @@ export function OrderMenuClient({
                   <div className="flex justify-between gap-3">
                     <div>
                       <strong>{item?.name ?? "Unavailable item"}</strong>
+                      {item && !isAvailableForOnlineFulfillment(item, fulfillment) ? (
+                        <p className="text-sm font-semibold text-wayne-alert">Unavailable for {fulfillment}</p>
+                      ) : null}
                       {variant ? (
                         <p className="text-sm text-wayne-muted">
                           {variant.name}
@@ -505,7 +517,9 @@ export function OrderMenuClient({
               Delivery fee, discounts, tax, and optional tip are finalized
               securely at checkout.
             </p>
-            {canCheckout && detailsSet ? (
+            {cartHasUnavailableItems ? (
+              <p className="site-notice">Remove unavailable items or switch the order type to continue.</p>
+            ) : canCheckout && detailsSet ? (
               <Link
                 className="order-button cart-checkout"
                 href={`/checkout?fulfillment=${fulfillment}`}
@@ -582,12 +596,13 @@ export function OrderMenuClient({
         open={gateOpen}
         pickupMinutes={pickupMinutes}
       />
-      {selected ? (
+      {selected && detailsReady && !gateOpen ? (
         <ItemDialog
           item={selected}
           orderingOpen={
             canCheckout &&
             !selected.sold_out &&
+            isAvailableForOnlineFulfillment(selected, fulfillment) &&
             isMenuItemAvailableNow(selected, timezone)
           }
           category={

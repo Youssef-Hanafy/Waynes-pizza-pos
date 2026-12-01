@@ -1,4 +1,5 @@
 import { expect,test } from '@playwright/test';
+import { CART_STORAGE_KEY } from '../src/lib/orders/cart';
 const ids=['418c30cc-344c-4200-917d-0d60c183c77c','5677ccf0-ba1d-41a1-8382-473233f61ea9'];
 for(const [index,name] of ['Cheeseburger Dinner','Gyro Dinner'].entries()) {
   test(`${name}: save through actual admin action, reload, POS add and database charge`,async({page})=>{
@@ -64,4 +65,42 @@ test('adds a new size and saves its price through the item editor', async ({ pag
   await page.goto(path);
   await expect(page.getByRole('textbox', { name: 'Size name' })).toHaveValue('Party');
   await expect(page.getByRole('textbox', { name: 'Size price ($)' })).toHaveValue('24.50');
+});
+
+
+test('a delivery-only Deal switches an existing pickup cart to delivery', async ({ page }) => {
+  await page.goto('/offers');
+  await page.evaluate(({ menuItemId, cartKey }) => {
+    localStorage.setItem('wayne-order-details-v1', JSON.stringify({
+      fulfillment: 'pickup', first_name: 'Test', last_name: 'Customer',
+    }));
+    localStorage.setItem(cartKey, JSON.stringify([{
+      line_id: '2f9d67cc-a338-4ac2-8aa7-3fa72a2c287f', menu_item_id: menuItemId,
+      variant_id: null, quantity: 1, modifiers: [], special_instructions: '',
+    }]));
+  }, { menuItemId: ids[0], cartKey: CART_STORAGE_KEY });
+  const both = page.locator('article').filter({ hasText: 'Both methods deal fixture' });
+  await expect(both.getByRole('link', { name: 'Order for pickup' })).toHaveAttribute('href', /fulfillment=pickup/);
+  await expect(both.getByRole('link', { name: 'Order for delivery' })).toHaveAttribute('href', /fulfillment=delivery/);
+  const only = page.locator('article').filter({ hasText: 'Delivery deal fixture' });
+  await expect(only.getByRole('link', { name: 'Order for pickup' })).toHaveCount(0);
+  await only.getByRole('link', { name: 'Order for delivery' }).click();
+
+  await expect(page).toHaveURL(/fulfillment=delivery/);
+  const address = page.getByRole('dialog');
+  await expect(address.getByRole('heading', { name: 'Where are we bringing it?' })).toBeVisible();
+  await expect(address.getByLabel('First name')).toHaveValue('Test');
+  await address.getByPlaceholder('123 West Boylston St').fill('1 Test St');
+  await address.getByLabel('City').fill('Worcester');
+  await address.getByLabel('State').fill('MA');
+  await address.getByLabel('ZIP').fill('01604');
+  await address.getByRole('button', { name: 'Start my order' }).click();
+
+  const deal = page.getByRole('dialog');
+  await expect(deal.getByRole('heading', { name: 'Delivery deal fixture' })).toBeVisible();
+  await deal.getByRole('button', { name: /Add.*18.99/ }).click();
+  const cart = page.locator('#cart');
+  await expect(cart.getByText('Cheeseburger Dinner', { exact: true })).toBeVisible();
+  await expect(cart.getByText('Delivery deal fixture', { exact: true })).toBeVisible();
+  await expect(cart.getByRole('link', { name: 'Continue to checkout' })).toHaveAttribute('href', '/checkout?fulfillment=delivery');
 });

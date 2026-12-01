@@ -30,9 +30,13 @@ await db.admin.query('select wayne_write_menu_children($1,$2)',[eggRollId,JSON.s
 const eggGroup = (await db.admin.query('select modifier_group_id id from menu_item_modifier_groups where menu_item_id=$1 and active',[eggRollId])).rows[0].id;
 for (const rule of eggRollPricing.modifier_groups[0].size_rules) await db.admin.query('insert into modifier_group_size_rules(modifier_group_id,size_name,included_count,max_portions,extra_each_cents) values($1,$2,$3,20,250)',[eggGroup,rule.variant_name,rule.variant_name==='One Size'?2:rule.included_count]);
 await db.admin.query('commit');
+await db.admin.query(
+  `insert into menu_items(category_id,name,base_price_cents,special,special_pickup,special_online_pickup,special_online_delivery)
+   values ($1,'Delivery deal fixture',1899,true,false,false,true), ($1,'Both methods deal fixture',1599,true,false,true,true)`, [category],
+);
 let failNext=false;
 const tables=new Set(['menu_items','menu_categories','menu_item_variants','menu_item_modifier_groups','modifier_groups','modifier_choices','menu_item_included_choices','modifier_choice_variant_prices','modifier_group_size_rules']);
-const rpcs=new Set(['wayne_set_menu_prices','wayne_update_menu_item','wayne_pos_menu','wayne_public_menu','wayne_shared_sauce_catalog','wayne_save_shared_sauce_prices','wayne_save_category_menu_options']);
+const rpcs=new Set(['wayne_set_menu_prices','wayne_update_menu_item','wayne_pos_menu','wayne_public_menu','hanafy_public_specials','wayne_shared_sauce_catalog','wayne_save_shared_sauce_prices','wayne_save_category_menu_options']);
 function column(s:string) {if(!/^[a-z_]+$/.test(s))throw new Error('Invalid fixture column');return `"${s}"`;}
 const transport=createServer(async(req,res)=>{
   const url=new URL(req.url!,'http://127.0.0.1');

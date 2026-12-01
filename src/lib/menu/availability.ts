@@ -2,6 +2,14 @@ import type { PublicMenu } from "./schemas";
 
 type PublicMenuItem = PublicMenu[number]["items"][number];
 
+export function isAvailableForOnlineFulfillment(
+  item: Pick<PublicMenuItem, "special" | "special_online_pickup" | "special_online_delivery">,
+  fulfillment: "pickup" | "delivery",
+) {
+  if (!item.special) return true;
+  return (fulfillment === "pickup" ? item.special_online_pickup : item.special_online_delivery) ?? true;
+}
+
 const dayIndex: Record<string, number> = {
   Sun: 0,
   Mon: 1,

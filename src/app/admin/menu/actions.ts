@@ -550,7 +550,7 @@ export async function saveBundleSpecialAction(_previousError: string, formData: 
   const price = parseMoneyToCents(text(formData, "price"));
   const endDate = text(formData, "special_ends_on");
   const availability = readSpecialAvailability(formData);
-  if (!availability.special_pickup && !availability.special_delivery && !availability.special_online) return "Choose at least one order channel.";
+  if (!availability.special_pickup && !availability.special_delivery && !availability.special_online_pickup && !availability.special_online_delivery) return "Choose at least one order channel.";
   const quantities = formData.getAll("component_quantity");
   const components = bundleComponentInputSchema.array().min(1).max(20).safeParse(
     formData.getAll("component").map((value, index) => {
@@ -585,7 +585,8 @@ function readSpecialAvailability(formData: FormData) {
   return {
     special_pickup: checkbox(formData, "special_pickup"),
     special_delivery: checkbox(formData, "special_delivery"),
-    special_online: checkbox(formData, "special_online"),
+    special_online_pickup: checkbox(formData, "special_online_pickup"),
+    special_online_delivery: checkbox(formData, "special_online_delivery"),
     sold_out: checkbox(formData, "sold_out"),
   };
 }
@@ -598,8 +599,8 @@ export async function saveSpecialAction(formData: FormData) {
   if (note.length > 200) specialsRedirect("Keep the headline under 200 characters.", "error");
   const endsOn = String(formData.get("special_ends_on") ?? "").trim();
   if (endsOn && !z.iso.date().safeParse(endsOn).success) specialsRedirect("Pick a valid end date, or leave it empty.", "error");
-  const { special_pickup: pickup, special_delivery: delivery, special_online: online, sold_out } = readSpecialAvailability(formData);
-  if (!pickup && !delivery && !online) specialsRedirect("Choose at least one order channel.", "error");
+  const { special_pickup: pickup, special_delivery: delivery, special_online_pickup: online_pickup, special_online_delivery: online_delivery, sold_out } = readSpecialAvailability(formData);
+  if (!pickup && !delivery && !online_pickup && !online_delivery) specialsRedirect("Choose at least one order channel.", "error");
 
   const supabase = await createServerSupabaseClient();
   const { data, error } = await supabase.rpc("wayne_save_special", {
@@ -608,7 +609,8 @@ export async function saveSpecialAction(formData: FormData) {
     ends_on: endsOn || null,
     pickup,
     delivery,
-    online,
+    online_pickup,
+    online_delivery,
     sold_out,
   });
   if (error) specialsRedirect(error.message, "error");
