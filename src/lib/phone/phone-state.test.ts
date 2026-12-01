@@ -66,6 +66,15 @@ describe("phone state (build sheet §16, §17, §34)", () => {
     expect(echo.state.calls.a!.serverId).toBe("63000000-0000-4000-8000-0000000000aa");
   });
 
+  it("keeps an open call reachable when the other register reported it first", () => {
+    const { state } = receiveIncoming(initialPhoneState(), ring("other-line", 2, "5085551234"));
+    const saved = applyServerCall(state, serverCall(), "other-line");
+    expect(callOnLine(saved, 1)?.key).toBe("a");
+    expect(callOnLine(saved, 2)).toBeNull();
+    expect(saved.calls["other-line"].key).toBe("a");
+    expect(expiredKeys(saved, t0 + 11 * 60_000)).toEqual(["a"]);
+  });
+
   it("enriches with the customer, or reports new caller / choose (§33)", () => {
     let state = receiveIncoming(initialPhoneState(), ring("a", 1, "5085551234")).state;
     state = applyServerCall(state, serverCall());

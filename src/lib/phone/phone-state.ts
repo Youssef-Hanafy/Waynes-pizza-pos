@@ -34,6 +34,7 @@ export type PhoneCallView = {
   claimedById: string | null;
   claimedByName: string | null;
   claimedTerminal: string;
+  claimedDeviceId?: string | null;
   orderId: string | null;
   orderNumber: string | null;
   /** Not yet recorded on the server (offline, or the request is in flight). */
@@ -130,6 +131,7 @@ export function fromServerCall(call: PhoneCall): PhoneCallView {
     claimedById: call.claimed_by_id,
     claimedByName: call.claimed_by_name,
     claimedTerminal: call.claimed_terminal,
+    claimedDeviceId: call.claimed_device_id,
     orderId: call.order_id,
     // The day's number, as the slips print it (owner, 2026-10-26).
     orderNumber: call.order_number ? ticketNumber({ order_number: call.order_number, daily_number: call.daily_number }) : null,
@@ -179,20 +181,29 @@ export function receiveIncoming(state: PhoneState, event: IncomingCallEvent): { 
   };
 }
 
+/** A device claim remains distinct when two registers share a login. */
+export function isCallHeldByRegister(call: PhoneCallView, profileId: string, registerId: string) {
+  return call.claimedById === profileId && (!call.claimedDeviceId || call.claimedDeviceId === registerId);
+}
+
 /** Merge a call the server returned (after recording, claiming, etc.). */
-export function applyServerCall(state: PhoneState, serverCall: PhoneCall): PhoneState {
+export function applyServerCall(state: PhoneState, serverCall: PhoneCall, pendingKey?: string): PhoneState {
   const call = fromServerCall(serverCall);
-  const current = state.lineCalls[call.line];
+  const previous = pendingKey ? state.calls[pendingKey] : undefined;
+  const lineCalls = { ...state.lineCalls };
+  if (previous && previous.key !== call.key && lineCalls[previous.line] === pendingKey) lineCalls[previous.line] = null;
+  const current = lineCalls[call.line];
   const currentCall = current ? state.calls[current] : undefined;
-  // It takes the line only if it is the newest thing that line has seen.
   const takesLine = !currentCall || currentCall.key === call.key || Date.parse(call.surfacedAt) >= Date.parse(currentCall.surfacedAt);
-  return {
-    ...state,
-    calls: { ...state.calls, [call.key]: call },
-    lineCalls: ACTIVE_STATUSES.includes(call.status)
-      ? (takesLine ? { ...state.lineCalls, [call.line]: call.key } : state.lineCalls)
-      : (current === call.key ? { ...state.lineCalls, [call.line]: null } : state.lineCalls),
-  };
+  if (ACTIVE_STATUSES.includes(call.status)) {
+    if (takesLine) lineCalls[call.line] = call.key;
+  } else if (current === call.key) {
+    lineCalls[call.line] = null;
+  }
+  const calls = { ...state.calls, [call.key]: call };
+  // Keep an open detail reachable if another register reported the ring first.
+  if (pendingKey && pendingKey !== call.key) calls[pendingKey] = call;
+  return { ...state, calls, lineCalls };
 }
 
 export function patchCall(state: PhoneState, key: string, patch: Partial<PhoneCallView>): PhoneState {
@@ -233,7 +244,7 @@ export function applyBoard(state: PhoneState, board: PhoneBoard): PhoneState {
 /** expireOldCall (§34.6): cards nobody took go quiet after the configured time. */
 export function expiredKeys(state: PhoneState, now: number): string[] {
   const limit = state.expireMinutes * 60_000;
-  return Object.values(state.calls)
+  return Object.entries(state.calls).filter(([key, call]) => key === call.key).map(([, call]) => call)
     .filter((call) => (call.status === "incoming" || call.status === "selected") && now - Date.parse(call.surfacedAt) > limit)
     .map((call) => call.key);
 }

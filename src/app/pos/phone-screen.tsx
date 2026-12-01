@@ -5,11 +5,11 @@ import { ticketNumber } from "@/lib/orders/ticket-number";
 import { Button } from "@/components/ui/button";
 import { formatCents } from "@/lib/menu/schemas";
 import { formatPhone } from "@/lib/phone/normalize";
-import { callOnLine, matchOutcome, type PhoneCallView } from "@/lib/phone/phone-state";
+import { callOnLine, isCallHeldByRegister, matchOutcome, type PhoneCallView } from "@/lib/phone/phone-state";
 import { callerCardInfo, callerIdPersonName, customerName, isPlaceholderName } from "@/lib/phone/caller-display";
 import type { RecentCall } from "@/lib/phone/schemas";
 import { posCustomerOrderSchema, type PosCustomer, type PosCustomerOrder } from "@/lib/pos/schemas";
-import { phoneActions, usePhoneState } from "@/stores/phone-store";
+import { getCallRegisterId, phoneActions, usePhoneState } from "@/stores/phone-store";
 import { CustomerForm } from "./customer-form";
 import { SimulatorPanel } from "./simulator-panel";
 
@@ -48,7 +48,8 @@ export function PhoneScreen({ profileId, timeZone, simulatorAvailable, onStartOr
   const state = usePhoneState();
   const now = useClock();
   const [openKey, setOpenKey] = useState<string | null>(null);
-  const openCall = openKey ? state.calls[openKey] ?? null : null;
+  const canonicalKey = openKey ? state.calls[openKey]?.key : null;
+  const openCall = canonicalKey ? state.calls[canonicalKey] ?? null : null;
 
   async function openLine(call: PhoneCallView) {
     setOpenKey(call.key);
@@ -72,7 +73,7 @@ export function PhoneScreen({ profileId, timeZone, simulatorAvailable, onStartOr
 
 function statusChip(call: PhoneCallView | null, profileId: string) {
   if (!call) return { text: "Available", tone: "bg-wayne-cream text-wayne-muted", dot: "○" };
-  const mine = call.claimedById === profileId;
+  const mine = isCallHeldByRegister(call, profileId, getCallRegisterId());
   if (call.status === "order_started") return { text: mine ? "Taking order — you" : `Taking order — ${call.claimedTerminal || "another register"}`, tone: "bg-wayne-green text-white", dot: "●" };
   if (call.status === "selected") return { text: mine ? "Open on this register" : `Answered — ${call.claimedTerminal || "another register"}`, tone: "bg-wayne-warn-soft text-wayne-ink", dot: "●" };
   return { text: "Incoming", tone: "bg-wayne-ok text-white", dot: "●" };
@@ -112,7 +113,7 @@ function LineDetail({ call, onBack, onOpenCustomer, onStartOrder, profileId }: {
   const [claimedMessage, setClaimedMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const chosen = call.matches.find((match) => match.id === chosenId) ?? (outcome === "existing" ? call.matches[0]! : null);
-  const heldElsewhere = Boolean(call.claimedById && call.claimedById !== profileId && (call.status === "selected" || call.status === "order_started"));
+  const heldElsewhere = Boolean(call.claimedById && !isCallHeldByRegister(call, profileId, getCallRegisterId()) && (call.status === "selected" || call.status === "order_started"));
   const closed = !["incoming", "selected", "order_started"].includes(call.status);
 
   async function start(customer: PosCustomer | null, withoutProfile = false, force = false) {
@@ -122,9 +123,9 @@ function LineDetail({ call, onBack, onOpenCustomer, onStartOrder, profileId }: {
     if (!result.ok) (result.claimed ? setClaimedMessage : setMessage)(result.message);
   }
 
-  async function dismiss(force = false) {
+  async function dismiss() {
     setBusy(true);
-    const result = await phoneActions.dismissCall(call.key, force);
+    const result = await phoneActions.dismissCall(call.key);
     setBusy(false);
     if (!result.ok && result.reason === "claimed") { setClaimedMessage(result.message); return; }
     if (!result.ok) { setMessage(result.message); return; }
@@ -133,7 +134,7 @@ function LineDetail({ call, onBack, onOpenCustomer, onStartOrder, profileId }: {
 
   async function back() {
     // Stepping back without starting an order hands the call back to the line.
-    if (call.status === "selected" && call.claimedById === profileId) await phoneActions.releaseCall(call.key);
+    if (call.status === "selected" && isCallHeldByRegister(call, profileId, getCallRegisterId())) await phoneActions.releaseCall(call.key);
     onBack();
   }
 
@@ -148,8 +149,8 @@ function LineDetail({ call, onBack, onOpenCustomer, onStartOrder, profileId }: {
       <Button onClick={() => void back()} variant="secondary">Back</Button>
     </div>
 
-    {heldElsewhere ? <div className="mt-4 rounded-2xl bg-wayne-warn-soft p-4" role="status"><p className="text-lg font-black uppercase">Taking order — {call.claimedTerminal || "another register"}</p><p className="text-sm font-bold">{call.claimedByName ? `${call.claimedByName} has this call.` : "Someone else has this call."} Only take it over if they have stopped.</p></div> : null}
-    {claimedMessage ? <div className="mt-4 rounded-2xl bg-wayne-warn-soft p-4" role="alert"><p className="font-bold">{claimedMessage}</p><Button className="mt-3" disabled={busy} onClick={() => void start(chosen, false, true)} variant="secondary">Take over this call</Button></div> : null}
+    {heldElsewhere ? <div className="mt-4 rounded-2xl bg-wayne-warn-soft p-4" role="status"><p className="text-lg font-black uppercase">{call.status === "selected" ? "Answered" : "Taking order"} — {call.claimedTerminal || "another register"}</p><p className="text-sm font-bold">{call.claimedByName ? `${call.claimedByName} has this call.` : "Someone else has this call."} Only take it over if they have stopped.</p></div> : null}
+    {!closed && (heldElsewhere || claimedMessage) ? <div className="mt-4 rounded-2xl bg-wayne-warn-soft p-4" role="alert">{claimedMessage ? <p className="font-bold">{claimedMessage}</p> : null}<Button className="mt-3" disabled={busy} onClick={() => void start(chosen, false, true)} variant="secondary">Take over this call</Button></div> : null}
     {closed ? <p className="mt-4 rounded-2xl bg-wayne-cream p-4 font-bold">This call is {call.status === "completed" ? `finished${call.orderNumber ? ` — order #${call.orderNumber}` : ""}` : call.status}.</p> : null}
 
     {outcome === "choose" && !chosen ? <div className="mt-5 grid gap-2">
@@ -169,16 +170,16 @@ function LineDetail({ call, onBack, onOpenCustomer, onStartOrder, profileId }: {
 
     {!creating ? <div className="mt-6 grid gap-2 sm:grid-cols-2">
       {chosen ? <>
-        <Button className="text-lg sm:col-span-2" disabled={busy || (heldElsewhere && !claimedMessage)} onClick={() => void start(chosen)} size="lg">{call.status === "order_started" && call.claimedById === profileId ? "Resume phone order" : "Start phone order"}</Button>
+        <Button className="text-lg sm:col-span-2" disabled={busy || heldElsewhere} onClick={() => void start(chosen)} size="lg">{call.status === "order_started" && isCallHeldByRegister(call, profileId, getCallRegisterId()) ? "Resume phone order" : "Start phone order"}</Button>
         <Button onClick={() => onOpenCustomer(chosen)} size="lg" variant="secondary">Order history &amp; details</Button>
       </> : outcome !== "choose" && outcome !== "looking_up" ? <>
         {/* No friction at rush time (owner, 2026-10-13): one tap starts the order with the number already in.
             A name typed on the next screen saves them as a customer for next time; leaving it blank is fine. */}
-        <Button className="text-lg sm:col-span-2" disabled={busy} onClick={() => void start(null)} size="lg">Start phone order</Button>
-        <Button disabled={busy} onClick={() => setCreating(true)} size="lg" variant="secondary">Save customer first (optional)</Button>
-        <Button disabled={busy} onClick={() => void start(null, true)} size="lg" variant="secondary">No profile — just the order</Button>
+        <Button className="text-lg sm:col-span-2" disabled={busy || heldElsewhere} onClick={() => void start(null)} size="lg">Start phone order</Button>
+        <Button disabled={busy || heldElsewhere} onClick={() => setCreating(true)} size="lg" variant="secondary">Save customer first (optional)</Button>
+        <Button disabled={busy || heldElsewhere} onClick={() => void start(null, true)} size="lg" variant="secondary">No profile — just the order</Button>
       </> : null}
-      {!closed ? <Button disabled={busy} onClick={() => void dismiss(heldElsewhere && Boolean(claimedMessage))} size="lg" variant="ghost">Dismiss</Button> : null}
+      {!closed ? <Button disabled={busy || heldElsewhere} onClick={() => void dismiss()} size="lg" variant="ghost">Dismiss</Button> : null}
     </div> : null}
   </section>;
 }

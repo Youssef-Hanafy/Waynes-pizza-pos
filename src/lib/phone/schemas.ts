@@ -161,6 +161,7 @@ export const phoneCallSchema = z.object({
   claimed_by_id: z.uuid().nullable(),
   claimed_by_name: z.string().nullable(),
   claimed_terminal: z.string(),
+  claimed_device_id: z.uuid().nullish(),
   claimed_at: z.string().nullable(),
   order_id: z.uuid().nullable(),
   order_number: z.string().nullable(), daily_number: z.number().int().nullable().optional().default(null),
@@ -228,6 +229,7 @@ export const posCallRecordedSchema = z.object({
 export const callActionSchema = z.object({
   action: z.enum(["claim", "release", "start_order", "dismiss", "expire", "reopen", "complete"]),
   terminal: z.string().trim().max(60).optional().default(""),
+  register_id: z.uuid().nullish(),
   force: z.boolean().optional().default(false),
 });
 export type CallAction = z.input<typeof callActionSchema>["action"];

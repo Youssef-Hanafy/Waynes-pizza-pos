@@ -233,8 +233,8 @@ export function PosApp(props: Props) {
     // here is what made "Create customer + start order" look broken (2026-10-11).
     // Offline: the order is still taken; the call links when the order is sent.
     const current = result.ok ? result.call : call;
-    orderActions.startOrResumeForCall(call.key, draftFromCall({
-      callKey: call.key, callId: current.serverId, line: call.line, phoneNumber: call.phoneNumber,
+    orderActions.startOrResumeForCall(current.key, draftFromCall({
+      callKey: current.key, callId: current.serverId, line: current.line, phoneNumber: call.phoneNumber,
       callerName: call.callerName, customer, withoutProfile: options.withoutProfile,
     }));
     setSection("order");

@@ -2,6 +2,7 @@
 
 import type { HardwareEventBus } from "@/hardware/event-bus";
 import type { IncomingCallEvent } from "@/hardware/types";
+import { uuid } from "@/lib/uuid";
 import {
   applyBoard, applyServerCall, callOnLine, expiredKeys, hasUnclaimedCall, initialPhoneState, patchCall, receiveIncoming, setStatus, waitingCallCount,
   type PhoneCallView, type PhoneState,
@@ -23,6 +24,21 @@ const serverSnapshot = initialPhoneState();
 export const phoneStore = createStore<PhoneState>(serverSnapshot);
 
 const TERMINAL_KEY = "wayne.pos.terminal";
+
+const REGISTER_ID_KEY = "wayne.pos.callRegisterId";
+let registerId: string | undefined;
+
+export function getCallRegisterId() {
+  if (typeof window === "undefined") return "";
+  if (registerId) return registerId;
+  try {
+    registerId = window.sessionStorage.getItem(REGISTER_ID_KEY) || uuid();
+    window.sessionStorage.setItem(REGISTER_ID_KEY, registerId);
+  } catch {
+    registerId ??= uuid();
+  }
+  return registerId;
+}
 
 /** This register's name, shown to the others when it claims a call (§22). */
 export function getTerminalLabel(): string {
@@ -55,6 +71,7 @@ function errorText(body: unknown, fallback: string) {
 
 let refreshing: Promise<void> | null = null;
 let refreshAgain = false;
+const firstReports = new Map<string, Promise<PhoneCall | null>>();
 
 export type ClaimOutcome = { ok: true; call: PhoneCallView } | { ok: false; reason: "claimed" | "closed" | "offline"; call?: PhoneCallView; message: string };
 
@@ -92,7 +109,8 @@ export const phoneActions = {
       void phoneActions.refresh();
       return;
     }
-    void phoneActions.record(result.call.key, event);
+    const key = result.call.key;
+    firstReports.set(key, phoneActions.record(key, event).finally(() => firstReports.delete(key)));
   },
 
   /**
@@ -100,7 +118,7 @@ export const phoneActions = {
    * is tried again by itself a few times (2 s, 5 s, 12 s) so the customer's
    * name still lands on the line while the phone is ringing.
    */
-  async record(key: string, event: IncomingCallEvent, attempt = 0): Promise<void> {
+  async record(key: string, event: IncomingCallEvent, attempt = 0): Promise<PhoneCall | null> {
     try {
       const response = await fetch("/api/phone/events", {
         method: "POST",
@@ -115,7 +133,9 @@ export const phoneActions = {
       const body = await readJson(response);
       const parsed = posCallRecordedSchema.safeParse(body);
       if (!response.ok || !parsed.success || !parsed.data.call) throw new Error(errorText(body, "The call could not be looked up."));
-      phoneStore.set((state) => applyServerCall(state, parsed.data.call as PhoneCall));
+      const saved = parsed.data.call;
+      phoneStore.set((state) => applyServerCall(state, saved, key));
+      return saved;
     } catch (error) {
       const delays = [2_000, 5_000, 12_000];
       if (attempt < delays.length) {
@@ -129,6 +149,7 @@ export const phoneActions = {
         unsynced: true,
         syncError: error instanceof Error ? error.message : "The call could not be looked up.",
       }));
+      return null;
     }
   },
 
@@ -148,7 +169,8 @@ export const phoneActions = {
     const state = phoneStore.get();
     const call = state.calls[key];
     // A call from the recent list may not have a card yet (e.g. reopening it).
-    const serverId = call?.serverId ?? state.recent.find((entry) => entry.event_key === key)?.id ?? null;
+    const saved = call && !call.serverId ? await firstReports.get(key) : null;
+    const serverId = call?.serverId ?? saved?.id ?? state.recent.find((entry) => entry.event_key === key)?.id ?? null;
     if (!call && !serverId) return { ok: false, reason: "closed", message: "That call is no longer on screen." };
     if (call && !serverId) {
       // Not recorded yet: act locally so the cashier is never blocked (§30).
@@ -162,14 +184,14 @@ export const phoneActions = {
       const response = await fetch(`/api/phone/calls/${serverId}/action`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, terminal: getTerminalLabel(), force }),
+        body: JSON.stringify({ action, terminal: getTerminalLabel(), force, register_id: getCallRegisterId() }),
         signal: AbortSignal.timeout(10_000),
       });
       const body = await readJson(response);
       const parsed = callActionResultSchema.safeParse(body);
       if (!response.ok || !parsed.success) throw new Error(errorText(body, "The phone line could not be updated."));
-      phoneStore.set((state) => applyServerCall(state, parsed.data.call));
-      const updated = phoneStore.get().calls[key]!;
+      phoneStore.set((state) => applyServerCall(state, parsed.data.call, key));
+      const updated = phoneStore.get().calls[parsed.data.call.event_key]!;
       if (!parsed.data.ok) {
         const who = [updated.claimedByName, updated.claimedTerminal].filter(Boolean).join(" on ");
         return parsed.data.reason === "claimed"

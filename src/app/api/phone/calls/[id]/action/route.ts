@@ -29,6 +29,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const supabase = await createServerSupabaseClient();
   const { data, error } = await supabase.rpc("wayne_phone_call_action", {
     target_call_id: id, action: parsed.data.action, terminal: parsed.data.terminal, force: parsed.data.force,
+    register_id: parsed.data.register_id ?? null,
   });
   if (error) {
     if (error.code === "P0002") return Response.json({ error: "That call was not found." }, { status: 404 });

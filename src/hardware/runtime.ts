@@ -36,15 +36,15 @@ export type HardwareRuntimeConfig = {
 export function createHardwareRuntime(config: HardwareRuntimeConfig, bus: HardwareEventBus, client: SupabaseClient | null) {
   // Inside the POS Android app this exposes the native caller ID and
   // printer plugins; in a browser it does nothing.
-  installNativeBridge();
+  const hasNativeBridge = installNativeBridge();
   const cloud = new CloudCallerIdProvider(client);
   const simulator = config.simulatorEnabled || config.callerIdProvider === "simulated"
     ? new SimulatedCallerIdProvider({ lineCount: config.lineCount })
     : null;
-  const android = config.callerIdProvider === "android_native"
+  const android = hasNativeBridge && config.callerIdProvider === "android_native"
     ? new AndroidCallerIdProvider({ port: config.udpPort, bindAddress: config.bindAddress, deviceIp: config.deviceIp || undefined })
     : null;
-  const primary: CallerIdProvider = android ?? (config.callerIdProvider === "cloud" ? cloud : simulator ?? cloud);
+  const primary: CallerIdProvider = android ?? (config.callerIdProvider === "simulated" ? simulator ?? cloud : cloud);
 
   const receiptPrinter: PrinterProvider = createPrinterProvider("receipt", config.receiptPrinter);
   const kitchenPrinter: PrinterProvider = createPrinterProvider("kitchen", config.kitchenPrinter);
