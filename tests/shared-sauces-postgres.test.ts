@@ -144,3 +144,21 @@ it("prices one item's sauce independently and lets it return to the shared price
     expect(item(menu, second).modifier_groups[0].choices[0]).toMatchObject({ use_shared_price: true, shared_price_cents: 90 });
   }
 });
+
+it("loads the category editor and updates only the submitted fields across registers", async () => {
+  const before = await call("wayne_category_options_editor", [category]);
+  expect(before.items.map((entry: { id: string }) => entry.id)).toEqual(expect.arrayContaining([first, second]));
+  expect(before.choices.some((choice: { name: string }) => choice.name === "Marinara")).toBe(true);
+  const section = { key: "Sauces", add_to_all_items: false, choices: [] };
+  const revision = async () => Number((await db.admin.query(
+    "select revision from public.pos_refresh_signals where topic = 'runtime' and signal_key = ''",
+  )).rows[0].revision);
+  const start = await revision();
+  await call("wayne_save_category_menu_options", [category, { sections: [{ ...section, allow_halves: true }] }]);
+  expect(await revision()).toBe(start + 1);
+  await call("wayne_save_category_menu_options", [category, { sections: [{ ...section, max_select: 19 }] }]);
+  for (const id of [first, second]) {
+    const menu = publicMenuSchema.parse(await call("wayne_pos_menu_cached"));
+    expect(item(menu, id).modifier_groups[0]).toMatchObject({ max_select: 19, allow_halves: true });
+  }
+});

@@ -213,7 +213,12 @@ export function PosApp(props: Props) {
   };
   useAppUpdate(() => Boolean(approvedUpdate.current)
     && approvedUpdate.current === appUpdateStore.get().latest?.build && idleForUpdate());
-  const idleForRefresh = idleForUpdate;
+  const idleForRefresh = () => {
+    const state = orderStore.get();
+    return isDraftIdle(activeDraft(state)) && !state.drafts.some((draft) => draft.submitPending)
+      && !paymentPromptStore.get() && !unsettledOrder.id
+      && ["order", "orders", "today", "phone", "more"].includes(sectionRef.current);
+  };
   const appBuild = useAppBuild();
   const update = useAppUpdateState();
   const { notices } = useSyncState();

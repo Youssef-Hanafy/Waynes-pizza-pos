@@ -135,10 +135,11 @@ export function OrderScreen({ canManageDiscount, menu, settings, onOpenPhone, ke
   const noProfile = draft.customerMode === "walk_in";
   /** Adding items to an order already sent (owner, 2026-10-13). */
   const addTo = draft.addTo;
-  /** Specials are for walk-ins, pickups and phone pickups only (owner, 2026-10-19). */
   const ticketIsDelivery = addTo ? addTo.fulfillment === "delivery" : draft.fulfillment === "delivery" && !noProfile;
-  const specialsAllowed = !ticketIsDelivery;
-  const specialOnTicket = cart.some((line) => { const item = findMenuItem(menu, line.menu_item_id); return Boolean(item && isSpecialItem(item)); });
+  const specialUnavailable = cart.some((line) => {
+    const item = findMenuItem(menu, line.menu_item_id);
+    return item && isSpecialItem(item) && !specialAvailable(item, ticketIsDelivery);
+  });
   const subtotal = cartSubtotalCents(menu, cart);
   const manualInput = Number(draft.manualValue) || 0;
   const previewDiscount = addTo ? 0 : draft.manualType === "fixed" ? Math.min(subtotal, Math.round(manualInput * 100)) : draft.manualType === "percent" ? Math.min(subtotal, Math.round(subtotal * manualInput / 100)) : 0;
@@ -214,7 +215,7 @@ export function OrderScreen({ canManageDiscount, menu, settings, onOpenPhone, ke
     if (editing && !editChanged) { setError("Nothing was changed."); return; }
     if (editing && !cart.length && existingLines.every((line) => removedIds.has(line.id))) { setError("An order needs at least one item. To call it off, cancel it in Admin → Orders."); return; }
     if (!editing && !cart.length) { setError("Add at least one item."); return; }
-    if (ticketIsDelivery && specialOnTicket) { setError(SPECIALS_NOT_FOR_DELIVERY); return; }
+    if (specialUnavailable) { setError(SPECIAL_UNAVAILABLE); return; }
     setSubmitting(true); setError("");
     try {
       // Editing (owner, 2026-10-24): take off, change and add in one step; otherwise the older Add items.
@@ -261,7 +262,7 @@ export function OrderScreen({ canManageDiscount, menu, settings, onOpenPhone, ke
   async function submitOrder() {
     if (addTo) { await submitAddition(); return; }
     if (!cart.length) { setError("Add at least one item to the ticket."); return; }
-    if (ticketIsDelivery && specialOnTicket) { setError(SPECIALS_NOT_FOR_DELIVERY); return; }
+    if (specialUnavailable) { setError(SPECIAL_UNAVAILABLE); return; }
     if (submitting) return;
     setSubmitting(true); setError("");
     // Only a server answer counts as sent (§30). A dropped connection keeps the
@@ -424,7 +425,8 @@ export function OrderScreen({ canManageDiscount, menu, settings, onOpenPhone, ke
     : `${draft.isTest ? "TEST · " : ""}Take payment · ${formatCents(previewTotal)}`;
   // Specials (owner, 2026-10-19): only under the Specials button — never in their
   // category — and only for walk-ins, pickups and phone pickups (not deliveries).
-  const specials = specialsAllowed ? visibleMenu.flatMap((category) => category.items.filter((item) => item.special)) : [];
+  const specials = visibleMenu.flatMap((category) => category.items.filter((item) => specialAvailable(item, ticketIsDelivery)));
+  const specialsAllowed = menu.some((category) => category.items.some((item) => specialAvailable(item, ticketIsDelivery)));
   const regularMenu = visibleMenu.map((category) => ({ ...category, items: category.items.filter((item) => !isSpecialItem(item)) })).filter((category) => category.items.length);
   const selectedCategory = categoryId === SPECIALS && !specialsAllowed ? null : categoryId;
   const shownItems = itemSearch.trim() ? [...specials, ...regularMenu.flatMap((category) => category.items)]
@@ -580,7 +582,11 @@ function updateQuantity(cart: CartLine[], lineId: string, quantity: number) { re
 
 /** The Specials button's id in the category row. */
 const SPECIALS = "__specials__";
-const SPECIALS_NOT_FOR_DELIVERY = "Specials are for walk-in and pickup orders only. Take the special off, or change the order to pickup.";
+const SPECIAL_UNAVAILABLE = "A special on this ticket is unavailable for this order type. Remove it or change the order type.";
+
+function specialAvailable(item: Pick<MenuItem, "special" | "special_pickup" | "special_delivery">, delivery: boolean) {
+  return Boolean(item.special && (delivery ? item.special_delivery : item.special_pickup ?? true));
+}
 
 /** A special (running or ended) only ever shows under the Specials button. */
 function isSpecialItem(item: { special?: boolean; special_item?: boolean }) {

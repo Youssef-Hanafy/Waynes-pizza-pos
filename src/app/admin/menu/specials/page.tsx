@@ -9,6 +9,7 @@ import { formatCents } from "@/lib/menu/schemas";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { removeSpecialAction, saveSpecialAction, saveSpecialPricesAction } from "../actions";
 import { BundleForm, type BundleOptions } from "./bundle-form";
+import { SpecialChannels } from "./special-channels";
 
 export const metadata: Metadata = { title: "Specials" };
 export const dynamic = "force-dynamic";
@@ -23,6 +24,9 @@ type Item = {
   special: boolean;
   special_note: string;
   special_ends_on: string | null;
+  special_pickup: boolean;
+  special_delivery: boolean;
+  special_online: boolean;
   special_source_item_id: string | null;
   special_bundle: BundleComponent[] | null;
   menu_revision: number;
@@ -31,22 +35,12 @@ type Item = {
 type Category = { id: string; name: string };
 type Variant = { id: string; name: string; price_cents: number; sort_order: number };
 
-/**
- * Specials (owner, 2026-10-19, evening): "the special section should only be
- * for specials … only if you click it, it's not for the whole menu or online",
- * for walk-ins, pickups and phone pickups.
- *
- * Making an item a special makes its own copy (sizes, options, what it comes
- * with) with its own price.  The copy shows only under the POS ⭐ Specials
- * button, on walk-in and pickup orders; the regular item, the online menu and
- * the website never change.
- */
 export default async function SpecialsPage({ searchParams }: { searchParams: Promise<{ add?: string; saved?: string; error?: string }> }) {
   await requirePermission("menu.manage", "/admin/menu/specials");
   const supabase = await createServerSupabaseClient();
   const [{ data: itemData, error: itemError }, { data: categoryData, error: categoryError }, params, settings] = await Promise.all([
     supabase.from("menu_items")
-      .select("id,category_id,name,base_price_cents,pos_visible,sold_out,special,special_note,special_ends_on,special_source_item_id,special_bundle,menu_revision,menu_item_variants(id,name,price_cents,sort_order,active,archived_at)")
+      .select("id,category_id,name,base_price_cents,pos_visible,sold_out,special,special_note,special_ends_on,special_pickup,special_delivery,special_online,special_source_item_id,special_bundle,menu_revision,menu_item_variants(id,name,price_cents,sort_order,active,archived_at)")
       .is("archived_at", null).order("sort_order").order("name"),
     supabase.from("menu_categories").select("id,name").is("archived_at", null).order("sort_order").order("name"),
     searchParams,
@@ -73,6 +67,8 @@ export default async function SpecialsPage({ searchParams }: { searchParams: Pro
       });
     return choices.length ? [{ id: category.id, category: category.name, choices }] : [];
   });
+  const bundleChoices = new Set(options.flatMap((group) => group.choices.map((choice) => choice.value)));
+  const itemById = new Map(items.map((item) => [item.id, item]));
   const adding = items.find((item) => item.id === params.add && !item.special) ?? null;
   // The store's own date (an end date means "through that day" where the store is).
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: settings.timezone || "America/New_York" }).format(new Date());
@@ -82,7 +78,7 @@ export default async function SpecialsPage({ searchParams }: { searchParams: Pro
       <p className="text-sm font-black uppercase tracking-[0.2em] text-wayne-red"><Link className="hover:underline" href="/admin/menu">Menu</Link> / Specials</p>
       <h1 className="mt-3 text-4xl font-black">⭐ Specials</h1>
       <p className="mt-3 max-w-3xl text-wayne-muted">
-        Specials are available under <strong>⭐ Specials</strong> on the POS for walk-in and pickup orders, including phone pickups.
+        Choose where each special can be ordered and set its price.
       </p>
       {params.saved ? <p className="mt-5 rounded-xl border border-wayne-ok/30 bg-wayne-ok-soft p-4 font-semibold text-wayne-ok">{params.saved}</p> : null}
       {params.error ? <p className="mt-5 rounded-xl border border-wayne-alert/30 bg-wayne-alert-soft p-4 font-semibold text-wayne-alert">{params.error}</p> : null}
@@ -98,11 +94,14 @@ export default async function SpecialsPage({ searchParams }: { searchParams: Pro
         <SpecialForm categories={categories} items={items.filter((item) => !item.special)} selected={adding} today={today} />
       </Card>
 
-      <h2 className="mt-10 text-2xl font-black">Running now ({specials.length})</h2>
+      <h2 className="mt-10 text-2xl font-black">Specials ({specials.length})</h2>
       {specials.length ? (
         <div className="mt-4 grid gap-4">
           {specials.map((item) => {
             const ended = item.special_ends_on !== null && item.special_ends_on < today;
+            const blockedParts = item.special_bundle?.filter((part) =>
+              !bundleChoices.has(`${part.menu_item_id}:${part.variant_id ?? ""}`) || itemById.get(part.menu_item_id)?.sold_out,
+            ) ?? [];
             return (
               <Card className={`p-5 ${ended ? "opacity-70" : ""}`} key={item.id}>
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -110,10 +109,11 @@ export default async function SpecialsPage({ searchParams }: { searchParams: Pro
                     <p className="text-xs font-black uppercase tracking-[0.14em] text-wayne-muted">{item.special_bundle ? "Bundle special" : categoryName.get(item.category_id) ?? "Menu"}</p>
                     <h3 className="text-xl font-black">⭐ {item.name} <span className="rounded-lg bg-wayne-red px-2 py-0.5 text-sm font-black uppercase tracking-wide text-white">Special</span></h3>
                     <p className="mt-1 text-sm font-bold">
-                      {ended ? <span className="text-wayne-alert">Ended {item.special_ends_on} — not on the POS</span> : item.special_ends_on ? `Runs through ${item.special_ends_on}` : "No end date"}
-                      {" · "}POS Specials only · walk-in &amp; pickup
+                      {ended ? <span className="text-wayne-alert">Ended {item.special_ends_on}</span> : item.special_ends_on ? `Runs through ${item.special_ends_on}` : "No end date"}
+                      {" · "}{[item.special_pickup && "Pickup", item.special_delivery && "Delivery", item.special_online && "Online"].filter(Boolean).join(", ")}
                       {item.sold_out ? " · Sold out" : ""}
                     </p>
+                    {blockedParts.length ? <p className="mt-1 text-sm font-semibold text-wayne-alert">{blockedParts.map((part) => part.name).join(", ")} unavailable</p> : null}
                     {item.special_bundle ? <p className="mt-1 text-sm"><strong>{formatCents(item.base_price_cents)}</strong> · {item.special_bundle.map(bundleComponentLabel).join(" · ")}</p> : null}
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -126,15 +126,17 @@ export default async function SpecialsPage({ searchParams }: { searchParams: Pro
                   <BundleForm key={item.menu_revision} options={options} initial={{
                     id: item.id, revision: item.menu_revision, name: item.name, price: (item.base_price_cents / 100).toFixed(2),
                     endsOn: item.special_ends_on, components: item.special_bundle,
+                    special_pickup: item.special_pickup, special_delivery: item.special_delivery, special_online: item.special_online, sold_out: item.sold_out,
                   }} />
                 </details> : <>
                   <SpecialPrices regular={regularFor.get(item.id) ?? null} special={item} variants={variants} />
-                  <form action={saveSpecialAction} className="mt-4 grid gap-3 border-t border-wayne-border pt-4 md:grid-cols-[1fr_12rem_auto] md:items-end">
+                  <form action={saveSpecialAction} key={item.menu_revision} className="mt-4 grid gap-3 border-t border-wayne-border pt-4 md:grid-cols-[1fr_12rem_auto] md:items-end">
                     <input name="id" type="hidden" value={item.id} />
                     <Field defaultValue={item.special_note} label="Headline (shown on the POS button)" name="special_note" />
                     <label className="grid gap-1.5 text-sm font-semibold">Ends on (optional)
                       <input className="min-h-11 rounded-lg border border-wayne-border px-3 font-normal" defaultValue={item.special_ends_on ?? ""} name="special_ends_on" type="date" />
                     </label>
+                    <SpecialChannels initial={item} />
                     <Button type="submit">Save</Button>
                   </form>
                 </>}
@@ -171,7 +173,7 @@ function SpecialForm({ items, categories, selected, today }: { items: Item[]; ca
           <input className="min-h-11 rounded-lg border border-wayne-border px-3 font-normal" min={today} name="special_ends_on" type="date" />
         </label>
       </div>
-      <p className="text-sm text-wayne-muted">This makes a separate copy of the item for the POS Specials button only. The regular item stays exactly as it is.</p>
+      <SpecialChannels />
       <div className="flex flex-wrap gap-2">
         <Button type="submit">⭐ Make it a special</Button>
         {selected ? <Button asChild variant="secondary"><Link href="/admin/menu/specials">Choose a different item</Link></Button> : null}

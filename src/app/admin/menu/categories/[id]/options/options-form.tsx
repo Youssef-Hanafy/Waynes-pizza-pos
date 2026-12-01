@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { useFormStatus } from "react-dom";
 import { isSauceOption } from "@/lib/menu/shared-sauces";
 import { Button } from "@/components/ui/button";
 
@@ -191,15 +192,15 @@ export function CategoryOptionsForm({ action, itemCount, sections, sizeNames }: 
         sizeRules.push({ label: section.label.trim() || section.key, rules });
       }
       const rulesChanged = section.label.trim() !== original.label || min !== original.min_select || max !== original.max_select || section.required !== original.required || section.allowQuantities !== original.allow_quantities || section.allowHalves !== Boolean(original.allow_halves);
-      if (!rulesChanged && !choices.length && !section.addToAll) return null;
+      if (!rulesChanged && !sizeRulesChanged && !choices.length && !section.addToAll) return null;
       return {
         key: section.key,
-        customer_label: section.label.trim() || section.key,
-        min_select: min,
-        max_select: max,
-        required: section.required,
-        allow_quantities: section.allowQuantities,
-        allow_halves: section.allowHalves,
+        customer_label: section.label.trim() !== original.label ? section.label.trim() || section.key : undefined,
+        min_select: min !== original.min_select ? min : undefined,
+        max_select: max !== original.max_select ? max : undefined,
+        required: section.required !== original.required ? section.required : undefined,
+        allow_quantities: section.allowQuantities !== original.allow_quantities ? section.allowQuantities : undefined,
+        allow_halves: section.allowHalves !== Boolean(original.allow_halves) ? section.allowHalves : undefined,
         add_to_all_items: section.addToAll,
         choices,
       };
@@ -300,10 +301,20 @@ export function CategoryOptionsForm({ action, itemCount, sections, sizeNames }: 
         </section>
       ))}
       <div className="sticky bottom-0 z-10 -mx-5 flex flex-wrap items-center gap-3 border-t border-wayne-border bg-wayne-cream/95 px-5 py-4 backdrop-blur">
-        <Button disabled={!changes} type="submit">{changes ? `Save for all ${itemCount} items` : "No changes yet"}</Button>
+        <SaveOptionsButton hasChanges={changes > 0} itemCount={itemCount} />
         {showSizes ? <p className="text-sm text-wayne-muted">Size columns override the price for that size; leave blank to keep what each item has.</p> : null}
         {error ? <p aria-live="polite" className="w-full rounded-lg bg-wayne-alert-soft p-3 font-bold text-wayne-alert">{error}</p> : null}
       </div>
     </form>
+  );
+}
+
+
+function SaveOptionsButton({ hasChanges, itemCount }: { hasChanges: boolean; itemCount: number }) {
+  const { pending } = useFormStatus();
+  return (
+    <Button disabled={pending || !hasChanges} type="submit">
+      {pending ? "Saving…" : hasChanges ? `Save for all ${itemCount} items` : "No changes yet"}
+    </Button>
   );
 }

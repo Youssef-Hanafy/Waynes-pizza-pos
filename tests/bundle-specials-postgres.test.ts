@@ -110,7 +110,7 @@ it("rejects incomplete recipes and stops sale when a component is sold out", asy
   }
 });
 
-it("keeps bundles off the customer menu and rejects adding them to a delivery", async () => {
+it("defaults existing bundle callers to pickup only", async () => {
   const id = await save("Pickup Bundle", 2799, mixed);
   const customerMenu = publicMenuSchema.parse(await rpc("public.wayne_public_menu()"));
   expect(customerMenu.flatMap((category) => category.items).some((item) => item.id === id)).toBe(false);
@@ -118,5 +118,44 @@ it("keeps bundles off the customer menu and rejects adding them to a delivery", 
   await db.admin.query("update public.orders set fulfillment_type = 'delivery' where id = $1", [order.id]);
   await expect(rpc("public.wayne_pos_edit_items($1, $2)", [
     order.id, { idempotency_key: randomUUID(), items: [line(id)] },
-  ])).rejects.toThrow(/pickup orders only/i);
+  ])).rejects.toThrow(/ticket item is unavailable/i);
+});
+
+
+it("sells a delivery and online bundle through its selected channels", async () => {
+  const id = await rpc<string>("public.wayne_save_bundle_special($1, $2)", [null, {
+    name: "Delivery and online bundle", price_cents: 2799, components: mixed,
+    special_pickup: false, special_delivery: true, special_online: true,
+  }]);
+  const posMenu = publicMenuSchema.parse(await rpc("public.wayne_pos_menu_cached()"));
+  expect(posMenu.flatMap((category) => category.items).find((item) => item.id === id))
+    .toMatchObject({ special: true, special_pickup: false, special_delivery: true });
+  const customerMenu = publicMenuSchema.parse(await rpc("public.wayne_public_menu()"));
+  expect(customerMenu.flatMap((category) => category.items).find((item) => item.id === id))
+    .toMatchObject({ special: true, special_bundle: expect.any(Array) });
+  await expect(ring(id)).rejects.toThrow(/unavailable/i);
+  const order = await ring(fries);
+  await db.admin.query("update public.orders set fulfillment_type = 'delivery' where id = $1", [order.id]);
+  await rpc("public.wayne_pos_edit_items($1, $2)", [
+    order.id, { idempotency_key: randomUUID(), items: [line(id)] },
+  ]);
+  const online = (await db.admin.query<{ value: { id: string } }>("select public.wayne_create_test_order($1) as value", [{
+    idempotency_key: randomUUID(), fulfillment_type: "pickup", first_name: "Bundle", last_name: "Customer",
+    phone: "5085550111", items: [line(id)],
+  }])).rows[0].value;
+  const doc = printDocumentSchema.parse(await rpc("public.wayne_pos_print_document($1)", [online.id]));
+  expect(doc.items[0].modifiers.map((component) => component.name)).toContain("Large Cheese Pizza");
+});
+
+it("creates an online single-item special and keeps its original price and stock independent", async () => {
+  const { id } = await rpc<{ id: string }>("public.wayne_save_special($1, $2, null, false, false, true, false)", [pizza, "Online deal"]);
+  const customerMenu = publicMenuSchema.parse(await rpc("public.wayne_public_menu()"));
+  expect(customerMenu.flatMap((category) => category.items).find((item) => item.id === id))
+    .toMatchObject({ special: true, special_note: "Online deal", sold_out: false });
+  const posMenu = publicMenuSchema.parse(await rpc("public.wayne_pos_menu_cached()"));
+  expect(posMenu.flatMap((category) => category.items).some((item) => item.id === id)).toBe(false);
+  await rpc("public.wayne_save_special($1, $2, null, true, false, false, true)", [id, "Pickup deal"]);
+  const updated = publicMenuSchema.parse(await rpc("public.wayne_pos_menu_cached()")).flatMap((category) => category.items);
+  expect(updated.find((item) => item.id === id)).toMatchObject({ special: true, sold_out: true, special_pickup: true });
+  expect(updated.find((item) => item.id === pizza)).toMatchObject({ sold_out: false, base_price_cents: 1200 });
 });

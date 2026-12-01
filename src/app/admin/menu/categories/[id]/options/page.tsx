@@ -27,7 +27,7 @@ export default async function CategoryOptionsPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ error?: string; saved?: string }>;
+  searchParams: Promise<{ error?: string; saved?: string; revision?: string }>;
 }) {
   const { id } = await params;
   await requirePermission("menu.manage", `/admin/menu/categories/${id}/options`);
@@ -36,35 +36,19 @@ export default async function CategoryOptionsPage({
   const { data: category } = await supabase.from("menu_categories").select("id,name").eq("id", id).maybeSingle();
   if (!category) notFound();
 
-  const { data: itemData } = await supabase.from("menu_items").select("id,name").eq("category_id", id).is("archived_at", null).order("sort_order").order("name");
-  const items = (itemData ?? []) as ItemRow[];
-  const itemIds = items.map((item) => item.id);
-  const [{ data: variantData }, { data: linkData }] = itemIds.length
-    ? await Promise.all([
-        supabase.from("menu_item_variants").select("id,menu_item_id,name").in("menu_item_id", itemIds).eq("active", true).is("archived_at", null).order("sort_order"),
-        supabase.from("menu_item_modifier_groups").select("menu_item_id,modifier_group_id,sort_order").in("menu_item_id", itemIds).eq("active", true).order("sort_order"),
-      ])
-    : [{ data: [] }, { data: [] }];
-  const variants = (variantData ?? []) as VariantRow[];
-  const links = (linkData ?? []) as LinkRow[];
-  const groupIds = [...new Set(links.map((link) => link.modifier_group_id))];
-  const [{ data: groupData }, { data: choiceData }] = groupIds.length
-    ? await Promise.all([
-        supabase.from("modifier_groups").select("id,customer_label,min_select,max_select,required,allow_quantities,allow_halves").in("id", groupIds).eq("active", true).is("archived_at", null),
-        supabase.from("modifier_choices").select("id,modifier_group_id,name,price_delta_cents,sort_order").in("modifier_group_id", groupIds).eq("active", true).is("archived_at", null).order("sort_order"),
-      ])
-    : [{ data: [] }, { data: [] }];
-  const groups = new Map(((groupData ?? []) as GroupRow[]).map((group) => [group.id, group]));
-  const choices = (choiceData ?? []) as ChoiceRow[];
-  const choiceIds = choices.map((choice) => choice.id);
-  const { data: priceData } = choiceIds.length
-    ? await supabase.from("modifier_choice_variant_prices").select("modifier_choice_id,menu_item_variant_id,price_delta_cents").in("modifier_choice_id", choiceIds)
-    : { data: [] };
-  const prices = (priceData ?? []) as PriceRow[];
-  const { data: ruleData } = groupIds.length
-    ? await supabase.from("modifier_group_size_rules").select("modifier_group_id,size_name,included_count,max_portions,extra_each_cents").in("modifier_group_id", groupIds)
-    : { data: [] };
-  const rules = (ruleData ?? []) as RuleRow[];
+  const { data, error } = await supabase.rpc("wayne_category_options_editor", { target_category_id: id });
+  if (error) throw new Error(`Could not load category options: ${error.message}`);
+  const { items, variants, links, groups: groupRows, choices, prices, rules } = data as {
+    items: ItemRow[]; variants: VariantRow[]; links: LinkRow[]; groups: GroupRow[];
+    choices: ChoiceRow[]; prices: PriceRow[]; rules: RuleRow[];
+  };
+  const groups = new Map(groupRows.map((group) => [group.id, group]));
+  const pricesByChoice = new Map<string, PriceRow[]>();
+  for (const price of prices) {
+    const rows = pricesByChoice.get(price.modifier_choice_id);
+    if (rows) rows.push(price);
+    else pricesByChoice.set(price.modifier_choice_id, [price]);
+  }
 
   const sizeNames = [...new Map(variants.map((variant) => [variant.name.trim().toLowerCase(), variant.name.trim()])).values()];
   const variantById = new Map(variants.map((variant) => [variant.id, variant]));
@@ -101,8 +85,7 @@ export default async function CategoryOptionsPage({
       entry.sort = Math.min(entry.sort, choice.sort_order);
       entry.priceSet.add(choice.price_delta_cents);
       for (const link of linksByGroup.get(choice.modifier_group_id) ?? []) entry.itemSet.add(link.menu_item_id);
-      for (const row of prices) {
-        if (row.modifier_choice_id !== choice.id) continue;
+      for (const row of pricesByChoice.get(choice.id) ?? []) {
         const variant = variantById.get(row.menu_item_variant_id);
         if (!variant) continue;
         const size = variant.name.trim();
@@ -157,7 +140,7 @@ export default async function CategoryOptionsPage({
       ) : null}
       {query.error ? <div className="mt-5 rounded-xl border border-wayne-alert/30 bg-wayne-alert-soft p-4 font-semibold text-wayne-alert">{query.error}</div> : null}
       {ordered.length ? (
-        <CategoryOptionsForm action={saveCategoryOptionsAction.bind(null, id)} itemCount={items.length} key={query.saved ?? "form"} sections={ordered} sizeNames={sizeNames} />
+        <CategoryOptionsForm action={saveCategoryOptionsAction.bind(null, id)} itemCount={items.length} key={query.revision ?? "form"} sections={ordered} sizeNames={sizeNames} />
       ) : (
         <p className="mt-8 rounded-xl border border-wayne-border bg-white p-6 text-wayne-muted">
           No item in {category.name} has options yet. Add an option section to one item, then come back here to give it to the rest.

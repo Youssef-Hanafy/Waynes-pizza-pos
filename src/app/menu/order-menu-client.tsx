@@ -360,7 +360,7 @@ export function OrderMenuClient({
                       />
                       <div className="menu-product-content">
                         <div className="menu-product-heading">
-                          <h3 className="menu-product-name">{item.name}</h3>
+                          <h3 className="menu-product-name">{item.special ? "⭐ " : ""}{item.name}</h3>
                           <span className="menu-product-price">
                             {item.variants.length
                               ? `From ${formatCents(Math.min(...item.variants.map((variant) => variant.price_cents)))}`
@@ -368,7 +368,7 @@ export function OrderMenuClient({
                           </span>
                         </div>
                         <p className="menu-product-description">
-                          {item.description}
+                          {item.special_note || item.description}
                         </p>
                         <Button
                           className="menu-customize-button"

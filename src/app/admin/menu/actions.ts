@@ -433,11 +433,11 @@ const categoryOptionsSchema = z.object({
     .array(
       z.object({
         key: z.string().trim().min(1).max(160),
-        customer_label: z.string().trim().min(1).max(160),
-        min_select: z.number().int().min(0).max(200),
-        max_select: z.number().int().min(1).max(200),
-        required: z.boolean(),
-        allow_quantities: z.boolean(),
+        customer_label: z.string().trim().min(1).max(160).optional(),
+        min_select: z.number().int().min(0).max(200).optional(),
+        max_select: z.number().int().min(1).max(200).optional(),
+        required: z.boolean().optional(),
+        allow_quantities: z.boolean().optional(),
         // Left / right halves on the POS; absent = leave as it is.
         allow_halves: z.boolean().optional(),
         add_to_all_items: z.boolean(),
@@ -506,7 +506,7 @@ export async function saveCategoryOptionsAction(
   revalidatePath(back);
   const result = (data ?? {}) as { updated?: number; added?: number; removed?: number };
   redirect(
-    `${back}?saved=${encodeURIComponent(`${result.updated ?? 0}-${result.added ?? 0}-${result.removed ?? 0}`)}`,
+    `${back}?saved=${result.updated ?? 0}-${result.added ?? 0}-${result.removed ?? 0}&revision=${Date.now()}`,
   );
 }
 
@@ -549,6 +549,8 @@ export async function saveBundleSpecialAction(_previousError: string, formData: 
   const name = z.string().trim().min(1).max(160).safeParse(text(formData, "name"));
   const price = parseMoneyToCents(text(formData, "price"));
   const endDate = text(formData, "special_ends_on");
+  const availability = readSpecialAvailability(formData);
+  if (!availability.special_pickup && !availability.special_delivery && !availability.special_online) return "Choose at least one order channel.";
   const quantities = formData.getAll("component_quantity");
   const components = bundleComponentInputSchema.array().min(1).max(20).safeParse(
     formData.getAll("component").map((value, index) => {
@@ -568,22 +570,26 @@ export async function saveBundleSpecialAction(_previousError: string, formData: 
     payload: {
       name: name.data, price_cents: price, ends_on: endDate || null,
       expected_revision: id.data ? revision.data : null, components: components.data,
+      ...availability,
     },
   });
   if (error?.code === "23505") return "A bundle special with that name already exists. Edit it below or choose another name.";
   if (error) return error.message;
   revalidateMenu();
   revalidatePath("/admin/menu/specials");
+  revalidatePath("/offers");
   specialsRedirect(`${name.data} saved.`);
 }
 
-/*
- * Specials (owner, 2026-10-19): a special is POS-only.  "Make it a special"
- * makes a separate copy of the menu item (sizes, options, what it comes with)
- * with its own price; it shows only under the POS Specials button, for
- * walk-ins and pickups.  The regular item, the online menu and the website
- * never change.
- */
+function readSpecialAvailability(formData: FormData) {
+  return {
+    special_pickup: checkbox(formData, "special_pickup"),
+    special_delivery: checkbox(formData, "special_delivery"),
+    special_online: checkbox(formData, "special_online"),
+    sold_out: checkbox(formData, "sold_out"),
+  };
+}
+
 export async function saveSpecialAction(formData: FormData) {
   await requirePermission("menu.manage", "/admin/menu/specials");
   const id = z.uuid().safeParse(formData.get("id"));
@@ -591,24 +597,25 @@ export async function saveSpecialAction(formData: FormData) {
   const note = String(formData.get("special_note") ?? "").trim();
   if (note.length > 200) specialsRedirect("Keep the headline under 200 characters.", "error");
   const endsOn = String(formData.get("special_ends_on") ?? "").trim();
-  if (endsOn && !/^\d{4}-\d{2}-\d{2}$/.test(endsOn)) specialsRedirect("Pick a valid end date, or leave it empty.", "error");
+  if (endsOn && !z.iso.date().safeParse(endsOn).success) specialsRedirect("Pick a valid end date, or leave it empty.", "error");
+  const { special_pickup: pickup, special_delivery: delivery, special_online: online, sold_out } = readSpecialAvailability(formData);
+  if (!pickup && !delivery && !online) specialsRedirect("Choose at least one order channel.", "error");
+
   const supabase = await createServerSupabaseClient();
-  const { data: item, error: readError } = await supabase.from("menu_items").select("id,name,special").eq("id", id.data!).is("archived_at", null).maybeSingle();
-  if (readError || !item) specialsRedirect(readError?.message ?? "That menu item could not be found.", "error");
-  let message: string;
-  if (item!.special) {
-    // A running special: its headline and end date.
-    const { error } = await supabase.from("menu_items")
-      .update({ special_note: note, special_ends_on: endsOn || null, special_online: false, customer_visible: false })
-      .eq("id", item!.id);
-    if (error) specialsRedirect(error.message, "error");
-    message = `${item!.name} special saved.`;
-  } else {
-    // A regular item: the special is its own copy, so the regular item never changes.
-    const { error } = await supabase.rpc("wayne_make_special", { source_item_id: item!.id, headline: note, ends_on: endsOn || null });
-    if (error) specialsRedirect(error.message, "error");
-    message = `${item!.name} special added — it's only under ⭐ Specials on the POS. Set its special prices below.`;
-  }
+  const { data, error } = await supabase.rpc("wayne_save_special", {
+    target_item_id: id.data!,
+    headline: note,
+    ends_on: endsOn || null,
+    pickup,
+    delivery,
+    online,
+    sold_out,
+  });
+  if (error) specialsRedirect(error.message, "error");
+  const result = data as { name: string; created: boolean };
+  const message = result.created
+    ? `${result.name} special added. Set its special prices below.`
+    : `${result.name} special saved.`;
   revalidateMenu();
   revalidatePath("/offers");
   revalidatePath("/pos");
@@ -642,6 +649,7 @@ export async function saveSpecialPricesAction(formData: FormData) {
   revalidatePath("/pos");
   revalidatePath("/admin/menu");
   revalidatePath("/admin/menu/specials");
+  revalidatePath("/offers");
   const name = (data as { name?: string } | null)?.name ?? "Special";
   specialsRedirect(`${name} special prices saved. The regular ${name} is unchanged.`);
 }

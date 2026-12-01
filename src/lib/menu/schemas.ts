@@ -148,6 +148,8 @@ export const publicMenuItemSchema = z.object({
    * The item IS a special (even one that has ended): POS-only, never in its
    * regular category — it shows only under the Specials button (owner, 2026-10-19).
    */
+  special_pickup: z.boolean().optional(),
+  special_delivery: z.boolean().optional(),
   special_item: z.boolean().optional(),
   special_bundle: z.array(bundleComponentSchema).nullish(),
   /** POS: adds itself to the ticket once its first option group is filled, e.g. One Topping Pizza (owner, 2026-10-19). */

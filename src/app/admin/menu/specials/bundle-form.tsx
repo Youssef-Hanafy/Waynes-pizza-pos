@@ -4,9 +4,10 @@ import { useActionState, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { BundleComponent } from "@/lib/menu/bundle-specials";
 import { saveBundleSpecialAction } from "../actions";
+import { SpecialChannels, type SpecialAvailability } from "./special-channels";
 
 export type BundleOptions = { id: string; category: string; choices: { value: string; name: string }[] }[];
-type Bundle = { id: string; name: string; price: string; endsOn: string | null; revision: number; components: BundleComponent[] };
+type Bundle = SpecialAvailability & { id: string; name: string; price: string; endsOn: string | null; revision: number; components: BundleComponent[] };
 
 const field = "min-h-11 min-w-0 rounded-lg border border-wayne-border bg-white px-3 font-normal";
 
@@ -45,6 +46,7 @@ export function BundleForm({ options, initial }: { options: BundleOptions; initi
           <input className={field} name="special_ends_on" onChange={(event) => setEndsOn(event.target.value)} type="date" value={endsOn} />
         </label>
       </div>
+      <SpecialChannels initial={initial} />
       <fieldset className="grid gap-2">
         <legend className="mb-2 font-bold">Items included</legend>
         {rows.map((row) => (

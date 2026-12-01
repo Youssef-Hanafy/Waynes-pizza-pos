@@ -15,8 +15,10 @@ export function PosAutoRefresh({ isSafe, onData, intervalMs = 900_000 }: { isSaf
     let stopped = false, running = false, last = Date.now(), requested = 0, applied = 0;
     let soon: number | null = null;
     let nextAttempt = 0;
+    let live = false;
     const check = async () => {
-      if (document.visibilityState !== "visible" || stopped || running || Date.now() < nextAttempt || (requested === applied && Date.now() - last < intervalMs) || !safe.current()) return;
+      const refreshInterval = live ? intervalMs : Math.min(intervalMs, 60_000);
+      if (document.visibilityState !== "visible" || stopped || running || Date.now() < nextAttempt || (requested === applied && Date.now() - last < refreshInterval) || !safe.current()) return;
       const before = updateSafety();
       if (before.blockers.length) return;
       running = true;
@@ -42,7 +44,7 @@ export function PosAutoRefresh({ isSafe, onData, intervalMs = 900_000 }: { isSaf
       // A single menu save can change many rows in one transaction.
       if (soon === null) soon = window.setTimeout(() => { soon = null; void check(); }, 300);
     };
-    const stop = watchPosRefresh("runtime", "", changed);
+    const stop = watchPosRefresh("runtime", "", changed, (ready) => { live = ready; });
     const visible = () => { if (document.visibilityState === "visible") changed(); };
     document.addEventListener("visibilitychange", visible);
     window.addEventListener("online", changed);
