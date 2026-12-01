@@ -1,7 +1,7 @@
 import type { RealtimeChannel, SupabaseClient } from "@supabase/supabase-js";
 import { isPhoneLineNumber, status, type HardwareStatus, type IncomingCallEvent } from "../types";
 import { CallListeners, type CallerIdProvider } from "./provider";
-import { workspaceRealtimeFilter } from "@/lib/tenancy/client-scope";
+import { getClientWorkspaceScope, workspaceRealtimeFilter } from "@/lib/tenancy/client-scope";
 
 type PhoneCallRow = {
   id: string;
@@ -22,8 +22,8 @@ type PhoneCallRow = {
  * bridge (`scripts/callerid-bridge.mjs` → /api/phone/calls) or another
  * register's provider — pushed to this register by Supabase Realtime (§21, §22).
  *
- * This is what replaces the old three-second poll: nothing is fetched until
- * the database says something changed.
+ * Phone-board revisions also wake registers without requiring caller data in
+ * the notification. Visible registers check that revision if a push is missed.
  */
 export class CloudCallerIdProvider implements CallerIdProvider {
   readonly kind = "cloud" as const;
@@ -36,11 +36,6 @@ export class CloudCallerIdProvider implements CallerIdProvider {
   private retries = 0;
 
   constructor(private readonly client: SupabaseClient | null) {}
-
-  /** True while Supabase Realtime is delivering phone changes to this register. */
-  isLive() {
-    return this.state.state === "connected";
-  }
 
   async start() {
     if (!this.client) {
@@ -76,6 +71,7 @@ export class CloudCallerIdProvider implements CallerIdProvider {
 
   private subscribe() {
     if (!this.client) return;
+    const workspaceId = getClientWorkspaceScope().workspaceId;
     const channel: RealtimeChannel = this.client
       .channel(`hanafy-phone-${Math.random().toString(36).slice(2)}`)
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "phone_calls", ...workspaceRealtimeFilter() }, (payload) => {
@@ -98,11 +94,20 @@ export class CloudCallerIdProvider implements CallerIdProvider {
       .on("postgres_changes", { event: "UPDATE", schema: "public", table: "phone_calls", ...workspaceRealtimeFilter() }, (payload) => {
         this.emitChange((payload.new as PhoneCallRow).id);
       });
+    if (workspaceId) {
+      channel.on("postgres_changes", {
+        event: "*", schema: "public", table: "pos_refresh_signals", filter: `workspace_id=eq.${workspaceId}`,
+      }, (payload) => {
+        if ((payload.new as { topic?: string }).topic === "phone") this.emitChange(null);
+      });
+    }
     this.channel = channel;
     channel.subscribe((state) => {
         // Only the current channel speaks: a replaced one reporting CLOSED must not start another reconnect.
         if (this.stopped || this.channel !== channel) return;
         if (state === "SUBSCRIBED") {
+          if (this.retryTimer) clearTimeout(this.retryTimer);
+          this.retryTimer = null;
           this.retries = 0;
           this.state = status("connected", "Live", "Other registers and the store bridge reach this screen instantly.");
           // Anything that happened while we were connecting is picked up once.

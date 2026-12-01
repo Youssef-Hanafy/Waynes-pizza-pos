@@ -69,29 +69,33 @@ function errorText(body: unknown, fallback: string) {
   return body && typeof body === "object" && "error" in body ? String((body as { error: unknown }).error) : fallback;
 }
 
-let refreshing: Promise<void> | null = null;
+let refreshing: Promise<boolean> | null = null;
 let refreshAgain = false;
 const firstReports = new Map<string, Promise<PhoneCall | null>>();
 
 export type ClaimOutcome = { ok: true; call: PhoneCallView } | { ok: false; reason: "claimed" | "closed" | "offline"; call?: PhoneCallView; message: string };
 
 export const phoneActions = {
-  /** Pull the whole board once (on start, on a Realtime change, on reconnect). Never on a timer. */
-  async refresh(): Promise<void> {
+  /** Read the authorized board and coalesce refresh requests that arrive during the fetch. */
+  async refresh(): Promise<boolean> {
     if (refreshing) {
       refreshAgain = true;
       return refreshing;
     }
     refreshing = (async () => {
+      let applied = false;
       try {
         do {
           refreshAgain = false;
           const response = await fetch("/api/phone/board", { cache: "no-store", signal: AbortSignal.timeout(10_000) });
           const parsed = phoneBoardSchema.safeParse(await readJson(response));
+          applied = response.ok && parsed.success;
           if (response.ok && parsed.success) phoneStore.set((state) => applyBoard(state, parsed.data));
         } while (refreshAgain);
+        return applied;
       } catch {
-        // Offline: local cards stay; the next change or reconnect refreshes.
+        // Keep the existing cards. The refresh check can try again.
+        return false;
       } finally {
         refreshing = null;
       }

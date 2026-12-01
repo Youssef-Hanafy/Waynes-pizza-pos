@@ -152,7 +152,7 @@ export function PosApp(props: Props) {
   const currentDraft = useActiveDraft();
   const sendingCount = drafts.filter((draft) => draft.submitPending).length;
 
-  const runtimeReady = useHardware(hardware);
+  const runtimeReady = useHardware(hardware, { callerId: callerIdEnabled });
   const onlineAlerts = useOnlineOrderAlerts(canManageOrders);
   // Diagnostics for the counter tablet: script errors and what this register was given.
   useEffect(() => {

@@ -3,11 +3,7 @@ import { hasPermission, hasService } from "@/lib/auth/permissions";
 import { phoneBoardSchema } from "@/lib/phone/schemas";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 
-/**
- * Every line's live call and the recent-call list (§7, §35).  Fetched when
- * something changes — on start, on a Realtime notice, on reconnect — never on
- * a timer (§20).
- */
+/** Authorized caller details, fetched when a register sees a new phone-board revision. */
 export const dynamic = "force-dynamic";
 
 export async function GET() {

@@ -32,12 +32,17 @@ it("shares one ring between two registers that use the same login and lets eithe
     line_number: 1, caller_number: "5085550181", caller_name: "Test Caller",
     device_id: "caller-box", source: "android_native", occurred_at: new Date().toISOString(),
   };
+  const revision = async () => Number(await asRegister(
+    "select coalesce((select revision from public.pos_refresh_signals where topic = 'phone' and signal_key = ''), 0) as value",
+  ));
+  const beforeRing = await revision();
   const recorded = (await Promise.all([
     asRegister("select public.wayne_pos_record_call($1) as value", [{ ...payload, event_key: keyOne }]),
     asRegister("select public.wayne_pos_record_call($1) as value", [{ ...payload, event_key: keyTwo }]),
   ])).map((result) => posCallRecordedSchema.parse(result));
   expect(recorded.map((result) => result.duplicate).sort()).toEqual([false, true]);
   expect(recorded[0].call_id).toBe(recorded[1].call_id);
+  expect(await revision()).toBe(beforeRing + 1);
   const callId = recorded[0].call_id;
   const board = async () => phoneBoardSchema.parse(await asRegister("select public.wayne_phone_board() as value"));
   for (const result of await Promise.all([board(), board()])) {
@@ -56,4 +61,5 @@ it("shares one ring between two registers that use the same login and lets eithe
   expect(await action("release", registerOne)).toMatchObject({ ok: true, call: { status: "incoming", claimed_device_id: null } });
   expect(await action("dismiss", registerTwo)).toMatchObject({ ok: true, call: { status: "dismissed" } });
   expect((await board()).lines[0].call).toBeNull();
+  expect(await revision()).toBeGreaterThan(beforeRing + 1);
 });
