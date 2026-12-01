@@ -239,3 +239,38 @@ test("a native call received in Admin is available when the POS opens", async ({
   await page.getByRole("link", { name: "Back to POS" }).click();
   await expect(page.getByText("Phone (1)", { exact: true })).toBeVisible();
 });
+
+
+test("the browser register finds a new call without a Realtime notification", async ({ page }) => {
+  let revision = "1";
+  let reads = 0;
+  const call: PhoneCall = {
+    id: "00000000-0000-4000-8000-000000000032", event_key: "fixture-phone-revision-2",
+    line_number: 1, device_id: "fixture", caller_number: "5085550111", caller_number_raw: "5085550111",
+    caller_name: "Test Caller", started_at: new Date().toISOString(), ended_at: null, status: "incoming",
+    simulated: false, customer_id: null, claimed_by_id: null, claimed_by_name: null, claimed_terminal: "",
+    claimed_at: null, order_id: null, order_number: null, daily_number: null, matches: [],
+  };
+  await page.clock.install();
+  await page.route("**/fixture-phone-revision", (route) => route.fulfill({ body: revision }));
+  await page.route("**/api/phone/board", (route) => {
+    reads++;
+    return route.fulfill({ json: {
+      expire_minutes: 10, server_time: call.started_at, recent: [],
+      lines: [{ line_number: 1, label: "Line 1", phone_number: "", call: revision === "2" ? call : null }],
+    } });
+  });
+  await page.goto("/phone-browser");
+  await expect.poll(() => reads).toBe(1);
+  await expect(page.getByText("No waiting calls")).toBeVisible();
+  await page.clock.runFor(4_000);
+  expect(reads).toBe(1);
+
+  revision = "2";
+  await page.clock.runFor(3_000);
+  await expect(page.getByText("Phone (1)", { exact: true })).toBeVisible();
+
+  revision = "3";
+  await page.clock.runFor(3_000);
+  await expect(page.getByText("No waiting calls")).toBeVisible();
+});

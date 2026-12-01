@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { createPhoneBoardRefresh } from "../../src/lib/phone/board-refresh";
 import { AdminCallerId } from "../../src/app/admin/admin-caller-id";
 import { phoneActions, usePhoneBadge } from "../../src/stores/phone-store";
 import { PosAutoRefresh } from "../../src/app/pos/pos-auto-refresh";
@@ -37,12 +38,22 @@ function Runtime() {
   }, []);
   return <><p>{value}</p><PosAutoRefresh isSafe={() => true} onData={data => setValue(data.workspaceName)} /></>;
 }
-function PhoneCatchup() {
+function PhoneCatchup({ checkRevision = false }: { checkRevision?: boolean }) {
   const badge = usePhoneBadge();
-  useEffect(() => { void phoneActions.refresh(); }, []);
+  useEffect(() => {
+    if (!checkRevision) { void phoneActions.refresh(); return; }
+    const board = createPhoneBoardRefresh({
+      readRevision: async () => (await fetch("/fixture-phone-revision")).text(),
+      refresh: phoneActions.refresh,
+    });
+    void board.check();
+    const timer = window.setInterval(() => { void board.check(); }, 3_000);
+    return () => { board.stop(); window.clearInterval(timer); };
+  }, [checkRevision]);
   return <p>{badge.waiting ? `Phone (${badge.waiting})` : "No waiting calls"}</p>;
 }
 
 localStorage.setItem("wayne-customer-screen-register", "Front");
 createRoot(document.getElementById("root")!).render(location.pathname === "/phone-admin" ? <><AdminCallerId port={3520} bindAddress="0.0.0.0" deviceIp="" /><a href="/phone-pos">Back to POS</a></> :
+  location.pathname === "/phone-browser" ? <PhoneCatchup checkRevision /> :
   location.pathname === "/phone-pos" ? <PhoneCatchup /> : location.pathname === "/runtime" ? <Runtime /> : location.pathname === "/fulfillment" ? <Fulfillment /> : location.pathname === "/register" ? <Register /> : <CustomerScreen storeName="Test store" />);
