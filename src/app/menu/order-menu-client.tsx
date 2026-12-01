@@ -803,7 +803,8 @@ function ItemDialog({
               <p className="item-comes-with-title">Comes with</p>
               <div className="item-comes-with-list">
                 {comesWith.map(({ group, choice }) => {
-                  const on = Boolean(selectedChoices[choice.id]);
+                  const count = selectedChoices[choice.id] ?? 0;
+                  const on = count > 0;
                   return (
                     <button
                       aria-pressed={on}
@@ -814,7 +815,7 @@ function ItemDialog({
                       type="button"
                     >
                       {on ? "✓ " : "No "}
-                      {choice.name}
+                      {choice.name}{count > 1 ? ` ×${count}` : ""}
                     </button>
                   );
                 })}

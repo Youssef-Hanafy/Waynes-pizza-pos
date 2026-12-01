@@ -139,7 +139,7 @@ export function PosItemDialog({ initialLine, item, onAdd, onClose }: { initialLi
       </div>
       <FitToSpace innerClassName="px-4 pb-3 pt-3" label="Item options" min={0.7}>
         {!item.special_bundle ? <>
-        <ComesWithPanel included={included} onToggle={(group, choiceId) => setChoiceCount(group, choiceId, (selectedChoices[choiceId] ?? 0) + 1)} selectedChoices={selectedChoices} />
+        <ComesWithPanel included={included} variantName={variantName} onToggle={(group, choiceId) => setChoiceCount(group, choiceId, (selectedChoices[choiceId] ?? 0) + 1)} selectedChoices={selectedChoices} />
         {halvesChoiceIds.size ? <PizzaHalves groups={item.modifier_groups.filter((group) => group.allow_halves)} selectedChoices={selectedChoices} sides={sides} /> : null}
         <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold text-wayne-muted"><span className="inline-flex items-center gap-1"><span className="h-3 w-3 rounded-sm bg-wayne-ok" /> on the item</span><span className="inline-flex items-center gap-1"><span className="h-3 w-3 rounded-sm border-2 border-dashed border-wayne-red" /> comes with it, taken off</span><span className="inline-flex items-center gap-1"><span className="h-3 w-3 rounded-sm border border-wayne-border bg-white" /> not on it</span><span>Red − takes a portion off, green + adds one. What it comes with is free; extra portions are charged.</span></p>
         {item.variants.length ? <fieldset className="mt-3"><legend className="font-black">Size</legend><div className="mt-1.5 grid gap-2" style={{ gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, 9rem), 1fr))` }}>{item.variants.map((variant) => <button className={`flex min-h-16 items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-left ${variantId === variant.id ? "border-wayne-ok bg-wayne-ok/10" : "border-wayne-border"}`} key={variant.id} onClick={() => chooseSize(variant.id)} type="button"><span className="font-bold">{variant.name}</span><strong>{formatCents(variant.price_cents)}</strong></button>)}</div></fieldset> : null}
@@ -198,7 +198,7 @@ export function PosItemDialog({ initialLine, item, onAdd, onClose }: { initialLi
  * comes with, lit up while it is on and struck through the moment it is taken
  * off. Tapping a chip adds a portion; the red minus below removes one.
  */
-function ComesWithPanel({ included, onToggle, selectedChoices }: { included: { group: MenuItem["modifier_groups"][number]; choice: MenuItem["modifier_groups"][number]["choices"][number] }[]; onToggle: (group: MenuItem["modifier_groups"][number], choiceId: string, on: boolean) => void; selectedChoices: Record<string, number> }) {
+function ComesWithPanel({ included, onToggle, selectedChoices, variantName }: { variantName: string | null; included: { group: MenuItem["modifier_groups"][number]; choice: MenuItem["modifier_groups"][number]["choices"][number] }[]; onToggle: (group: MenuItem["modifier_groups"][number], choiceId: string, on: boolean) => void; selectedChoices: Record<string, number> }) {
   if (!included.length) return <p className="rounded-xl border border-wayne-border bg-wayne-cream p-3 text-sm font-semibold">Nothing comes on this by default — every topping below is an add-on.</p>;
   const removed = included.filter(({ choice }) => !selectedChoices[choice.id]).length;
   return <section aria-label="Comes with" className="rounded-xl border-2 border-wayne-ok bg-wayne-ok-soft p-3">
@@ -206,7 +206,7 @@ function ComesWithPanel({ included, onToggle, selectedChoices }: { included: { g
     <div className="mt-2 flex flex-wrap gap-2">{included.map(({ group, choice }) => {
       const count = selectedChoices[choice.id] ?? 0;
       const on = Boolean(count);
-      return <button aria-pressed={on} className={`min-h-16 rounded-full px-3 text-sm font-black transition active:scale-95 ${on ? "bg-wayne-ok text-white shadow-sm" : "border-2 border-dashed border-wayne-red bg-white text-wayne-red line-through"}`} key={choice.id} onClick={() => onToggle(group, choice.id, true)} type="button">{on ? "✓ " : "NO "}{choice.name}{count > 1 ? ` + ${count - 1} extra` : ""}</button>;
+      return <button aria-pressed={on} className={`min-h-16 rounded-full px-3 text-sm font-black transition active:scale-95 ${on ? "bg-wayne-ok text-white shadow-sm" : "border-2 border-dashed border-wayne-red bg-white text-wayne-red line-through"}`} key={choice.id} onClick={() => onToggle(group, choice.id, true)} type="button">{on ? "✓ " : "NO "}{choice.name}{count > 1 ? (groupSizeRule(group, variantName) ? ` ×${count}` : ` + ${count - 1} extra`) : ""}</button>;
     })}</div>
   </section>;
 }

@@ -23,6 +23,7 @@ test("saves shared Marinara pricing and this item's size allowances through the 
   await expect(page.getByRole("button", {name:/Add to ticket.*10.85/})).toBeVisible();
   await page.getByRole("button", {name:/^Large/}).click();
   await expect(page.getByText(/2 included on a Large/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "✓ Marinara ×2", exact: true })).toBeVisible();
   await expect(page.getByRole("button", {name:/Add to ticket.*10.00/})).toBeVisible();
   await page.getByRole("button", {name:"Add Marinara",exact:true}).click();
   await page.getByRole("button", {name:/Add to ticket.*10.85/}).click();
@@ -45,7 +46,7 @@ test("turns off shared sauce pricing for one menu item and charges its own size 
   await page.goto(`/pos/${id}`);
   await page.getByRole("button", { name: /^Large/ }).click();
   const addMarinara = page.getByRole("button", { name: "Add Marinara", exact: true });
-  await addMarinara.click();
+  await expect(page.getByRole("button", { name: "✓ Marinara ×2", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /Add to ticket.*10.00/ })).toBeVisible();
   await addMarinara.click();
   await page.getByRole("button", { name: /Add to ticket.*11.75/ }).click();

@@ -1,3 +1,4 @@
+import type { PhoneCall } from "../src/lib/phone/schemas";
 import { defaultSettings } from "../src/lib/content/schemas";
 import { defaultHardwareSettings } from "../src/lib/hardware/schemas";
 import { expect, test, type Page } from "@playwright/test";
@@ -194,4 +195,47 @@ test("both registers refresh after a menu save while the busy register finishes 
   } finally {
     await second.close();
   }
+});
+
+
+test("a native call received in Admin is available when the POS opens", async ({ page }) => {
+  let saved: PhoneCall | undefined;
+  await page.addInitScript(() => {
+    window.WaynesAndroid = {
+      info: () => "{}",
+      printerSend: () => {},
+      callerIdStart: (id) => {
+        window.__waynesNativeResult?.(id, true, "", "");
+        document.documentElement.dataset.callerListening = "true";
+      },
+      callerIdStop: (id) => window.__waynesNativeResult?.(id, true, "", ""),
+      callerIdStatus: () => '{"state":"listening"}',
+    };
+  });
+  await page.route("**/api/phone/events", async (route) => {
+    const incoming = route.request().postDataJSON();
+    saved = {
+      id: "00000000-0000-4000-8000-000000000031",
+      event_key: incoming.event_key, line_number: incoming.line_number, device_id: incoming.device_id,
+      caller_number: incoming.caller_number, caller_number_raw: incoming.caller_number, caller_name: incoming.caller_name,
+      started_at: incoming.occurred_at, ended_at: null, status: "incoming", simulated: false, customer_id: null,
+      claimed_by_id: null, claimed_by_name: null, claimed_terminal: "", claimed_at: null, order_id: null,
+      order_number: null, daily_number: null, matches: [],
+    };
+    await route.fulfill({ status: 201, json: { ok: true, call: saved } });
+  });
+  await page.route("**/api/phone/board", (route) => route.fulfill({
+    json: {
+      expire_minutes: 10, server_time: new Date().toISOString(), recent: [],
+      lines: [{ line_number: 1, label: "Line 1", phone_number: "", call: saved ?? null }],
+    },
+  }));
+  await page.goto("/phone-admin");
+  await expect(page.locator("html")).toHaveAttribute("data-caller-listening", "true");
+  await page.evaluate(() => {
+    window.__waynesNativePacket?.("^^<U>000001<S>000002$01 I S 0000 G A0 12/01 12:00 PM 5085550111 TEST CUSTOMER", "127.0.0.1", Date.now());
+  });
+  await expect.poll(() => saved?.caller_number).toBe("5085550111");
+  await page.getByRole("link", { name: "Back to POS" }).click();
+  await expect(page.getByText("Phone (1)", { exact: true })).toBeVisible();
 });
