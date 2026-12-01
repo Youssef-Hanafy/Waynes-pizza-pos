@@ -1,3 +1,5 @@
+import { defaultSettings } from "../src/lib/content/schemas";
+import { defaultHardwareSettings } from "../src/lib/hardware/schemas";
 import { expect, test, type Page } from "@playwright/test";
 
 async function sign(page: Page) {
@@ -119,6 +121,12 @@ test("live display events refresh immediately, avoid idle polling, and recover a
   expect(reads).toBeGreaterThan(disconnected);
 });
 
+const runtime = {
+  menu: [], settings: defaultSettings, hardware: defaultHardwareSettings, keyedCardConfig: null,
+  callerIdEnabled: true, deliveryEnabled: true, canManageDiscount: true, canManageHardware: true,
+  canCloseOut: true, canManageOrders: true, canOpenAdmin: true, profileId: "test-cashier", staffName: "Cashier",
+};
+
 test("menu notifications wait through checkout and do not overwrite activity started during a fetch", async ({ page }) => {
   await page.clock.install();
   let reads = 0, hold = false, release!: () => void;
@@ -126,11 +134,15 @@ test("menu notifications wait through checkout and do not overwrite activity sta
   await page.route("**/api/pos/runtime", async route => {
     reads++;
     if (hold) await held;
-    await route.fulfill({ json: { build: "fixture-build", data: { workspaceName: `Menu revision ${reads}` } } });
+    await route.fulfill({ json: { build: "fixture-build", data: { ...runtime, workspaceName: `Menu revision ${reads}` } } });
   });
   await page.goto("/runtime");
   await expect(page.getByText("Original menu")).toBeVisible();
-  await page.evaluate(() => { window.dispatchEvent(new Event("fixture:busy")); window.dispatchEvent(new Event("fixture:runtime")); });
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("fixture:busy"));
+    window.dispatchEvent(new CustomEvent("fixture:connection", { detail: true }));
+    window.dispatchEvent(new Event("fixture:runtime"));
+  });
   await page.clock.runFor(5000);
   expect(reads).toBe(0);
   await page.evaluate(() => window.dispatchEvent(new Event("fixture:idle")));
@@ -149,4 +161,37 @@ test("menu notifications wait through checkout and do not overwrite activity sta
   await page.evaluate(() => window.dispatchEvent(new Event("fixture:idle")));
   await page.clock.runFor(15_000);
   await expect(page.getByText("Menu revision 3")).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("fixture:connection", { detail: false })));
+  await page.clock.runFor(15_000);
+  await expect(page.getByText("Menu revision 4")).toBeVisible();
+  await page.clock.runFor(61_000);
+  await expect(page.getByText("Menu revision 5")).toBeVisible();
+});
+
+
+test("both registers refresh after a menu save while the busy register finishes its ticket", async ({ page, browser, baseURL }) => {
+  const second = await browser.newContext();
+  try {
+    const other = await second.newPage();
+    for (const register of [page, other]) {
+      await register.clock.install();
+      await register.route("**/api/pos/runtime", (route) => route.fulfill({
+        json: { build: "fixture-build", data: { ...runtime, workspaceName: "Calzone menu saved" } },
+      }));
+      await register.goto(`${baseURL}/runtime`);
+      await expect(register.getByText("Original menu")).toBeVisible();
+    }
+    await other.evaluate(() => window.dispatchEvent(new Event("fixture:busy")));
+    for (const register of [page, other]) {
+      await register.evaluate(() => window.dispatchEvent(new Event("fixture:runtime")));
+      await register.clock.runFor(1_000);
+    }
+    await expect(page.getByText("Calzone menu saved")).toBeVisible();
+    await expect(other.getByText("Original menu")).toBeVisible();
+    await other.evaluate(() => window.dispatchEvent(new Event("fixture:idle")));
+    await other.clock.runFor(1_000);
+    await expect(other.getByText("Calzone menu saved")).toBeVisible();
+  } finally {
+    await second.close();
+  }
 });
