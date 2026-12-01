@@ -8,6 +8,7 @@ import {
   groupAllowanceLines,
   groupSizeRule,
   includedSelection,
+  resizeIncludedSelection,
   readCart,
 } from "./cart";
 import type { PublicMenu } from "@/lib/menu/schemas";
@@ -277,6 +278,32 @@ describe("included portions per size (a Large calzone comes with 3 sauces)", () 
   const calzone = { id: "00000000-0000-4000-8000-0000000000d1", name: "Calzone", description: "", image_path: null, image_alt: "", base_price_cents: 1000, included_count_label: "", sold_out: false, featured: false, available_days: [0, 1, 2, 3, 4, 5, 6], available_start: null, available_end: null, variants: [small, large], modifier_groups: [sauces] };
   const calzoneMenu = [{ id: "00000000-0000-4000-8000-0000000000e1", name: "Calzones", description: "", image_path: null, image_alt: "", items: [calzone] }] as PublicMenu;
   const line = (variant_id: string, modifiers: { choice_id: string; quantity: number }[]) => ({ line_id: "l", menu_item_id: calzone.id, variant_id, quantity: 1, special_instructions: "", modifiers });
+
+  it("fills the size allowance with the only default sauce and adapts untouched portions when switching sizes", () => {
+    const marinara = { ...ranch, name: "Marinara", default_selected: true };
+    const group = {
+      ...sauces,
+      choices: [marinara, bbq, none],
+      size_rules: sauces.size_rules.map((rule) => rule.variant_name === "Large" ? { ...rule, included_count: 2 } : rule),
+    };
+    const item = { ...calzone, modifier_groups: [group] };
+    const smallSelection = includedSelection(item, small.id);
+    expect(smallSelection).toEqual({ [marinara.id]: 1 });
+    expect(includedSelection(item, large.id)).toEqual({ [marinara.id]: 2 });
+    expect(resizeIncludedSelection(item, smallSelection, small.id, large.id)).toEqual({ [marinara.id]: 2 });
+    expect(resizeIncludedSelection(item, { [bbq.id]: 1 }, small.id, large.id)).toEqual({ [bbq.id]: 1 });
+    const largeLine = line(large.id, [{ choice_id: marinara.id, quantity: 2 }]);
+    expect(cartLineUnitCents([{ ...calzoneMenu[0], items: [item] }], largeLine)).toBe(1600);
+    expect(describeLineModifiers(item, largeLine)).toEqual([{ kind: "added", label: "2× Marinara" }]);
+  });
+
+  it("keeps distinct defaults once each in the same allowance group", () => {
+    const group = {
+      ...sauces,
+      choices: [{ ...ranch, default_selected: true }, { ...bbq, default_selected: true }, none],
+    };
+    expect(includedSelection({ ...calzone, modifier_groups: [group] }, large.id)).toEqual({ [ranch.id]: 1, [bbq.id]: 1 });
+  });
 
   it("picks the size's own rule", () => {
     expect(groupSizeRule(sauces, "large")?.included_count).toBe(3);

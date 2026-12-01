@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { formatCents, type PublicMenu } from "@/lib/menu/schemas";
-import { cartLineUnitCents, choiceAllowsExtra, choicePriceDeltaCents, choiceUsesGroupPortionPrice, countedPortions, groupAllowanceLines, groupMaxPortions, groupSizeRule, includedSelection, isIncludedChoice, isExtraChoice, isInstructionChoice } from "@/lib/orders/cart";
+import { cartLineUnitCents, choiceAllowsExtra, choicePriceDeltaCents, choiceUsesGroupPortionPrice, countedPortions, groupAllowanceLines, groupMaxPortions, groupSizeRule, includedSelection, resizeIncludedSelection, isIncludedChoice, isExtraChoice, isInstructionChoice } from "@/lib/orders/cart";
 import type { CartLine, ToppingPlacement } from "@/lib/orders/schemas";
 import { uuid } from "@/lib/uuid";
 import { FitToSpace } from "./fit-to-space";
@@ -21,7 +21,7 @@ export function PosItemDialog({ initialLine, item, onAdd, onClose }: { initialLi
   const [variantId, setVariantId] = useState<string | null>(initialLine?.variant_id ?? item.variants[0]?.id ?? null);
   const [selectedChoices, setSelectedChoices] = useState<Record<string, number>>(() => initialLine
     ? Object.fromEntries(initialLine.modifiers.map((modifier) => [modifier.choice_id, modifier.quantity]))
-    : includedSelection(item));
+    : includedSelection(item, variantId));
   /** Toppings on one half of a pizza (owner, 2026-10-20); a topping not listed here is on the whole pizza. */
   const [sides, setSides] = useState<Record<string, ToppingPlacement>>(() => Object.fromEntries((initialLine?.modifiers ?? []).flatMap((modifier) => (modifier.placement ? [[modifier.choice_id, modifier.placement] as const] : []))));
   const [quantity, setQuantity] = useState(initialLine?.quantity ?? 1);
@@ -120,7 +120,10 @@ export function PosItemDialog({ initialLine, item, onAdd, onClose }: { initialLi
   }
 
   // Keep options open until Add to ticket: another tap can add a paid portion.
-  function chooseSize(nextVariantId: string) { setVariantId(nextVariantId); }
+  function chooseSize(nextVariantId: string) {
+    if (!initialLine) setSelectedChoices((current) => resizeIncludedSelection(item, current, variantId, nextVariantId));
+    setVariantId(nextVariantId);
+  }
 
   return <div aria-modal="true" className="fixed inset-0 z-50 bg-black/60 p-3 sm:grid sm:place-items-center" role="dialog">
     {/*

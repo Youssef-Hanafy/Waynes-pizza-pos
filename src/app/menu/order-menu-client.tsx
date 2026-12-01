@@ -21,6 +21,7 @@ import {
   describeLineModifiers,
   findMenuItem,
   includedSelection,
+  resizeIncludedSelection,
   isExtraChoice,
   isIncludedChoice,
   isInstructionChoice,
@@ -679,7 +680,7 @@ function ItemDialog({
             modifier.quantity,
           ]),
         )
-      : includedSelection(item),
+      : includedSelection(item, variantId),
   );
   const [quantity, setQuantity] = useState(initialLine?.quantity ?? 1);
   const [instructions, setInstructions] = useState(initialLine?.special_instructions ?? "");
@@ -718,6 +719,11 @@ function ItemDialog({
     );
 
   const sizeName = item.variants.find((variant) => variant.id === variantId)?.name ?? null;
+
+  function chooseSize(nextVariantId: string) {
+    if (!initialLine) setSelectedChoices((current) => resizeIncludedSelection(item, current, variantId, nextVariantId));
+    setVariantId(nextVariantId);
+  }
 
   function setChoice(
     group: MenuItem["modifier_groups"][number],
@@ -838,7 +844,7 @@ function ItemDialog({
                         checked={variantId === variant.id}
                         className="mr-3"
                         name="variant"
-                        onChange={() => setVariantId(variant.id)}
+                        onChange={() => chooseSize(variant.id)}
                         type="radio"
                       />
                       {variant.name}

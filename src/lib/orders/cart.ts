@@ -49,7 +49,7 @@ type ChoiceLike = {
   price_delta_cents: number;
   variant_prices: { variant_id: string; price_delta_cents: number }[];
 };
-type ItemLike = { modifier_groups: { choices: ChoiceLike[] }[]; special_bundle?: BundleComponent[] | null };
+type ItemLike = { modifier_groups: { choices: ChoiceLike[]; size_rules?: SizeRule[] }[]; variants?: { id: string; name: string }[]; special_bundle?: BundleComponent[] | null };
 
 // `default_selected` in the menu feed means "this item comes with it": the
 // database sets it per item from the "Comes with" list (or the Admin -> Menu
@@ -73,13 +73,43 @@ export function chargedPortions(choice: { default_selected: boolean }, portions:
   return Math.max(0, portions - (isIncludedChoice(choice) ? 1 : 0));
 }
 
-// Starting selection for a fresh item: everything it comes with, once.
-export function includedSelection(item: ItemLike): Record<string, number> {
-  return Object.fromEntries(
-    item.modifier_groups.flatMap((group) =>
-      group.choices.filter(isIncludedChoice).map((choice) => [choice.id, 1] as const),
-    ),
-  );
+type DefaultSelectionItem = Pick<PublicMenu[number]["items"][number], "modifier_groups" | "variants">;
+
+function groupDefaultSelection(group: DefaultSelectionItem["modifier_groups"][number], variantName?: string) {
+  const defaults = group.choices.filter(isIncludedChoice);
+  const portions = defaults.filter((choice) => !isInstructionChoice(choice) && !isExtraChoice(choice));
+  const rule = groupSizeRule(group, variantName);
+  const onlyChoice = portions.length === 1 && defaults.length === 1 && choiceAllowsExtra(group, portions[0]) ? portions[0] : null;
+  return Object.fromEntries(defaults.map((choice) => [
+    choice.id,
+    choice === onlyChoice && rule
+      ? Math.max(1, Math.min(rule.included_count, groupMaxPortions(group, rule), group.max_select, 20))
+      : 1,
+  ]));
+}
+
+/** A single default in a portion group fills the included amount for that size. */
+export function includedSelection(item: DefaultSelectionItem, variantId?: string | null): Record<string, number> {
+  const size = item.variants.find((variant) => variant.id === variantId)?.name;
+  return Object.assign({}, ...item.modifier_groups.map((group) => groupDefaultSelection(group, size)));
+}
+
+export function resizeIncludedSelection(
+  item: DefaultSelectionItem,
+  current: Record<string, number>,
+  previousVariantId: string | null,
+  nextVariantId: string,
+) {
+  const before = includedSelection(item, previousVariantId);
+  const after = includedSelection(item, nextVariantId);
+  const selection = { ...current };
+  for (const group of item.modifier_groups) {
+    if (group.choices.some((choice) => (current[choice.id] ?? 0) !== (before[choice.id] ?? 0))) continue;
+    for (const choice of group.choices) {
+      if (before[choice.id] !== after[choice.id]) selection[choice.id] = after[choice.id] ?? 0;
+    }
+  }
+  return selection;
 }
 
 export type LineModifierNote = { kind: "removed" | "extra" | "added" | "included"; label: string };
@@ -94,21 +124,26 @@ export function placementPrefix(placement: "left" | "right" | undefined) {
  * recipe.  Kept included toppings are not repeated; a removed one reads
  * "NO Onion"; extra portions of an included one read "Extra Pepperoni".
  */
-export function describeLineModifiers(item: ItemLike | undefined, line: Pick<CartLine, "modifiers">): LineModifierNote[] {
+export function describeLineModifiers(item: ItemLike | undefined, line: Pick<CartLine, "modifiers"> & Partial<Pick<CartLine, "variant_id">>): LineModifierNote[] {
   if (!item) return [];
   if (item.special_bundle) return item.special_bundle.map((component) => ({ kind: "included", label: bundleComponentLabel(component) }));
-  const choices = new Map<string, ChoiceLike>();
-  for (const group of item.modifier_groups) for (const choice of group.choices) if (!choices.has(choice.id)) choices.set(choice.id, choice);
+  const variantName = item.variants?.find((variant) => variant.id === line.variant_id)?.name;
+  const choices = new Map<string, { choice: ChoiceLike; hasAllowance: boolean }>();
+  for (const group of item.modifier_groups) {
+    const hasAllowance = groupSizeRule(group, variantName) !== null;
+    for (const choice of group.choices) if (!choices.has(choice.id)) choices.set(choice.id, { choice, hasAllowance });
+  }
   const selected = new Map(line.modifiers.map((modifier) => [modifier.choice_id, modifier.quantity]));
   const notes: LineModifierNote[] = [];
-  for (const choice of choices.values()) {
+  for (const { choice } of choices.values()) {
     if (isIncludedChoice(choice) && !selected.get(choice.id)) notes.push({ kind: "removed", label: `NO ${choice.name}` });
   }
   for (const modifier of line.modifiers) {
-    const choice = choices.get(modifier.choice_id);
-    if (!choice) continue;
+    const entry = choices.get(modifier.choice_id);
+    if (!entry) continue;
+    const { choice, hasAllowance } = entry;
     const side = placementPrefix(modifier.placement);
-    if (isIncludedChoice(choice)) {
+    if (isIncludedChoice(choice) && !hasAllowance) {
       // Something it comes with, moved to one half, is worth saying even with no extra.
       if (side) notes.push({ kind: "added", label: `${side}${choice.name}` });
       const extra = modifier.quantity - 1;

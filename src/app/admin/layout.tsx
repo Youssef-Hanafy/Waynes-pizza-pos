@@ -1,8 +1,12 @@
 import Link from "next/link";
+import { Suspense } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { requirePermission } from "@/lib/auth/access";
-import { hasPermission } from "@/lib/auth/permissions";
+import { hasPermission, hasService, type CurrentAccess } from "@/lib/auth/permissions";
+import { getHardwareSettings } from "@/lib/hardware/queries";
+import { callerIdProviderSchema } from "@/lib/hardware/schemas";
+import { AdminCallerId } from "./admin-caller-id";
 import { isPathEnabled } from "@/lib/tenancy/services";
 import { SupportBanner } from "@/components/ops/support-banner";
 import { WorkspaceScope } from "@/components/ops/workspace-scope";
@@ -13,6 +17,14 @@ import { lockAdmin } from "@/app/pos/admin-pin/actions";
 import { redirect } from "next/navigation";
 
 export const metadata = { robots: { index: false, follow: false } };
+
+async function AdminPhoneListener({ access }: { access: CurrentAccess }) {
+  if (!hasPermission(access, "pos.access") || !hasService(access, "caller_id")) return null;
+  const { settings } = await getHardwareSettings(access);
+  const configuredProvider = callerIdProviderSchema.safeParse(process.env.CALLER_ID_PROVIDER).data ?? settings.caller_id_provider;
+  if (configuredProvider !== "android_native") return null;
+  return <AdminCallerId port={settings.caller_udp_port} bindAddress={settings.caller_bind_address} deviceIp={settings.caller_device_ip} />;
+}
 
 export default async function AdminLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const access = await requirePermission("admin.access", "/admin");
@@ -83,6 +95,7 @@ export default async function AdminLayout({ children }: Readonly<{ children: Rea
 
   return (
     <div className="flex min-h-screen flex-col bg-wayne-cream">
+      <Suspense fallback={null}><AdminPhoneListener access={access} /></Suspense>
       <WorkspaceScope legacyOperations={access.legacy_operations ?? false} locationId={access.location_id ?? null} workspaceId={access.workspace_id ?? null} />
       {access.support_session && access.workspace_slug ? (
         <SupportBanner expiresAt={access.support_session.expires_at} workspaceName={workspaceName} workspaceSlug={access.workspace_slug} />
