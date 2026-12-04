@@ -140,6 +140,40 @@ describe("Payarc adjustment and driver payout (real isolated PostgreSQL)", () =>
     await expect(f.run()).rejects.toThrow("Split or changed payments");
     expect(f.adjust).not.toHaveBeenCalled();
   });
+  it("puts the $9.50 delivery tip on the original keyed charge and pays it out once", async () => {
+    const f = await fixture(950);
+    const extraId = randomUUID();
+    const extraChargeId = `pc_${randomUUID()}`;
+    await db.admin.query("update public.payments set metadata=metadata||'{\"entry\":\"pos_keyed_card\"}' where id=$1", [f.paymentId]);
+    await db.admin.query("update public.orders set total_cents=5318,tip_cents=0 where id=$1", [f.orderId]);
+    await db.admin.query(
+      "insert into public.payments(id,order_id,provider,provider_payment_id,method,amount_cents,status,captured_at,metadata,created_at) values($1,$2,'payarc',$3,'card',1818,'captured',now(),$4,now()+interval '1 second')",
+      [extraId, f.orderId, extraChargeId, { entry: "pos_keyed_card", payarc_connection_id: connectionId }],
+    );
+    await db.admin.query("insert into public.delivery_assignments(order_id,driver_id,status,picked_up_at) values($1,$2,'picked_up',now())", [f.orderId, driverId]);
+
+    const delivery = async () => (await db.admin.query("select public.wayne_pos_delivery_order_json($1) value", [f.orderId])).rows[0].value;
+    const queue = async () => ((await owner("select public.wayne_pos_tip_queue() value", [])) as { order_id: string; payment_id: string }[])
+      .filter((card) => card.order_id === f.orderId).map((card) => card.payment_id);
+    const claimExtra = () => f.api.rpc("wayne_claim_payarc_tip", {
+      target_payment_id: extraId, target_workspace_id: workspaceId, extra_tip: 950,
+      observed: { provider_payment_id: extraChargeId, status: "captured", amount_cents: 1818, tip_amount: 0, provider_status: "submitted_for_settlement" },
+    });
+    expect(await delivery()).toMatchObject({ paid_by: "card_adjustable", tip_payment_id: f.paymentId });
+    expect(await queue()).toEqual([f.paymentId]);
+    expect((await claimExtra()).error).not.toBeNull();
+    await f.run();
+    await f.run();
+    expect(f.adjust).toHaveBeenCalledExactlyOnceWith(f.chargeId, expect.objectContaining({ tipCents: 950 }));
+    expect(await f.row()).toMatchObject({ total_cents: 6268, tip_cents: 950, amount_cents: 4450 });
+    expect((await db.admin.query("select amount_cents from public.payments where id=$1", [extraId])).rows[0].amount_cents).toBe(1818);
+    expect(await delivery()).toMatchObject({ paid_by: "card", tip_cents: 950 });
+    expect(await queue()).toEqual([]);
+    expect((await claimExtra()).error).not.toBeNull();
+
+    const cashout = await owner("select public.wayne_pos_driver_cashout($1,'[]'::jsonb,'[]'::jsonb,'[]'::jsonb,'') value", [driverId]);
+    expect(cashout.card_tips_cents).toBe(950);
+  });
   it("driver cash-out cannot bypass the adjustment, then pays the confirmed $8 exactly once", async () => {
     const f = await fixture();
     await db.admin.query("insert into public.delivery_assignments(order_id,driver_id,status,picked_up_at) values($1,$2,'picked_up',now())", [f.orderId, driverId]);
