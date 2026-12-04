@@ -176,7 +176,19 @@ describe("Payarc adjustment and driver payout (real isolated PostgreSQL)", () =>
     const cashout = await owner("select public.wayne_pos_driver_cashout($1,'[]'::jsonb,'[]'::jsonb,'[]'::jsonb,'') value", [driverId]);
     expect(cashout.card_tips_cents).toBe(950);
   });
-  it("holds both keyed delivery cards, reserves an explicit tip at cash-out, and recovers a partial capture", async () => {
+  it("opens a new keyed Payarc delivery as an immediate sale", async () => {
+    const f = await db.fixture();
+    await db.admin.query("delete from public.payments where id=$1", [f.paymentId]);
+    await db.admin.query("update public.orders set is_test=false,source='phone',fulfillment_type='delivery',payment_status='unpaid' where id=$1", [f.orderId]);
+    const { api } = await db.service();
+    const begun = await api.rpc("wayne_begin_payarc_keyed_payment", {
+      target_connection_id: connectionId, target_order_id: f.orderId, request_key: randomUUID(),
+      expected_cents: f.amount, split_cents: null, actor_id: ownerId,
+    });
+    expect(begun.error).toBeNull();
+    expect(begun.data).toMatchObject({ authorize_only: false });
+  });
+  it("finishes a delivery already on the held-card workflow and recovers a partial capture", async () => {
     const f = await db.fixture();
     await db.admin.query("delete from public.payments where id=$1", [f.paymentId]);
     await db.admin.query("update public.orders set is_test=false,source='phone',fulfillment_type='delivery',status='ready',payment_status='unpaid',tip_cents=0,total_cents=4730 where id=$1", [f.orderId]);
@@ -201,19 +213,25 @@ describe("Payarc adjustment and driver payout (real isolated PostgreSQL)", () =>
       return captured;
     };
     const provider = { code: "payarc", createOnlinePayment: create, capturePayment: capture, getPaymentStatus: async (id: string) => remote.get(id)! } as unknown as PaymentProvider;
-    async function authorize(expected: number, split: number | null) {
+    async function authorize(expected: number, split: number | null, existingHold = false) {
       const args = { target_connection_id: connectionId, target_order_id: f.orderId, request_key: randomUUID(),
         expected_cents: expected, split_cents: split, actor_id: ownerId };
-      const begun = await api.rpc("wayne_begin_payarc_keyed_payment", args);
+      const begun = await api.rpc(existingHold ? "wayne_begin_payarc_payment" : "wayne_begin_payarc_keyed_payment", args);
       expect(begun.error).toBeNull();
-      expect(begun.data).toMatchObject({ authorize_only: true });
-      const result = await executePayarcPayment(api, provider, connectionId, begun.data as PayarcAttempt, "test-token", args.request_key);
+      const attempt = begun.data as PayarcAttempt;
+      if (existingHold) {
+        await db.admin.query("update public.payments set metadata=metadata||jsonb_build_object('payarc_driver_capture',true) where id=$1", [attempt.payment_id]);
+        attempt.authorize_only = true;
+      } else {
+        expect(attempt.authorize_only).toBe(true);
+      }
+      const result = await executePayarcPayment(api, provider, connectionId, attempt, "test-token", args.request_key);
       expect(result.status).toBe("authorized");
       const retry = await api.rpc("wayne_begin_payarc_keyed_payment", args);
       expect(retry.data).toMatchObject({ authorize_only: true, duplicate: true, payment_id: result.payment_id });
       return (retry.data as PayarcAttempt).provider_payment_id!;
     }
-    const original = await authorize(2912, 2912);
+    const original = await authorize(2912, 2912, true);
     const extra = await authorize(1818, null);
     expect(create).toHaveBeenCalledTimes(2);
     expect(create.mock.calls.every(([input]) => (input as { authorizeOnly?: boolean }).authorizeOnly)).toBe(true);
