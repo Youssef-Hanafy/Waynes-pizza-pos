@@ -49,7 +49,11 @@ export async function POST(request: Request) {
   const { captures, skipped, problems, retryable_tips }: TipCaptureResult = held.length
     ? await captureHeldCards({
       service: createServiceSupabaseClient(), workspaceId: access.workspace_id, locationId: access.location_id ?? null,
-      requests: held.map((order) => ({ order_id: order.order_id, tip_cents: Math.max(0, tipFor.get(order.order_id) ?? 0) })),
+      requests: held.map((order) => ({
+        order_id: order.order_id,
+        tip_cents: Math.max(0, tipFor.get(order.order_id) ?? 0),
+        payment_id: order.tip_payment_id,
+      })),
       keyPrefix: "driver-cashout",
     })
     : { captures: [], skipped: [], problems: [], retryable_tips: [] };
