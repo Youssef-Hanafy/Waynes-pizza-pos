@@ -61,6 +61,8 @@ const attemptSchema = z.object({
   terminal_checkout_id: z.uuid().nullable(),
   status: z.enum(["pending", "captured", "failed", "voided"]),
   amount_cents: z.number().int().positive(),
+  created_at: z.iso.datetime({ offset: true }).optional(),
+  provider_status: z.string().nullable().optional(),
   failure_reason: z.string().nullable().optional(),
   metadata: z.object({
     payarc_connect_ref: z.string().regex(/^[a-f0-9]{16}$/),
@@ -68,6 +70,9 @@ const attemptSchema = z.object({
     payarc_connect_tax_cents: z.number().int().nonnegative(),
     payarc_connect_serial: serialSchema,
     environment: z.enum(["production", "sandbox"]),
+    payarc_connect_dispatched_at: z.iso.datetime({ offset: true }).optional(),
+    payarc_connect_timeout_cancel_at: z.iso.datetime({ offset: true }).optional(),
+    payarc_connect_manual_cancel_at: z.iso.datetime({ offset: true }).optional(),
   }),
 });
 export { attemptSchema as payarcConnectAttemptSchema };
@@ -119,6 +124,10 @@ export function payarcConnectOutcome(input: unknown, attempt: PayarcConnectAttem
   }
   if ((amount?.approved ?? 0) > 0) return null;
   if (["DECLINE", "DECLINED"].includes(outcome)) return { status: "failed", traceId, providerStatus: outcome };
+  if (/^100003 DECLINE(?:\s*\/\s*.+)?$/.test(outcome) && error?.code === "TRANSACTION_FAILED" &&
+      amount?.approved === 0 && amount.total === 0) {
+    return { status: "failed", traceId, providerStatus: outcome, failureReason: "Payarc declined the reader payment. No amount was approved." };
+  }
   if (["CANCELLED", "CANCELED"].includes(outcome)) return { status: "voided", traceId, providerStatus: outcome };
   if (amount?.approved === 0 && ["ABORTED", "100002 ABORTED"].includes(outcome)) {
     return { status: "voided", traceId, providerStatus: outcome };
@@ -210,8 +219,8 @@ export async function readPayarcConnectSale(config: PayarcConnectConfig, token: 
   return result.ok ? result.body : null;
 }
 
-export async function cancelPayarcConnectSale(config: PayarcConnectConfig, token: string, traceId: string, terminalId: string) {
-  const response = await connectRequest(config, token, `/transactions/${traceId}/cancel`, randomUUID(), { tenantId: config.mid, terminalId });
+export async function cancelPayarcConnectSale(config: PayarcConnectConfig, token: string, traceId: string, terminalId: string, key: string = randomUUID()) {
+  const response = await connectRequest(config, token, `/transactions/${traceId}/cancel`, key, { tenantId: config.mid, terminalId });
   return response.ok;
 }
 

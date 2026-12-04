@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { getCurrentAccess } from "@/lib/auth/access";
 import { hasPermission } from "@/lib/auth/permissions";
 import { logger } from "@/lib/logging/logger";
@@ -7,6 +8,8 @@ import { paymentErrorMessage, terminalActionSchema } from "@/lib/payments/schema
 import { getPosTerminals } from "@/lib/payments/queries";
 import { getPayarcConnectReader, handlePayarcConnectPayment } from "@/lib/payments/payarc-connect-operation";
 import { createServerSupabaseClient, createServiceSupabaseClient } from "@/lib/supabase/server";
+
+export const maxDuration = 120;
 
 /** Card readers the counter may charge. Empty when reader payment is switched off. */
 export async function GET() {
@@ -39,7 +42,7 @@ export async function POST(request: Request) {
 
   try {
     const setup = await getPayarcConnectReader(access, parsed.data.action === "start" && Boolean(parsed.data.expected_amount_cents));
-    if (setup) return await handlePayarcConnectPayment(access, parsed.data, setup, startedAt);
+    if (setup) return await handlePayarcConnectPayment(access, parsed.data, setup, startedAt, after);
   } catch {
     logger.warn("terminal.payarc_connect_unavailable", { order_id: parsed.data.order_id });
     return Response.json({ error: "The PAX payment could not be checked. Check its status before charging again." }, { status: 503 });

@@ -1,5 +1,6 @@
 import "server-only";
 
+import { setTimeout as wait } from "node:timers/promises";
 import { logger } from "@/lib/logging/logger";
 import type { CurrentAccess } from "@/lib/auth/permissions";
 import { readPaymentConnection } from "@/lib/payments/config";
@@ -14,10 +15,26 @@ import {
 
 type Service = ReturnType<typeof createServiceSupabaseClient>;
 type TerminalRequest = z.infer<typeof terminalActionSchema>;
-const attemptFields = "id,terminal_checkout_id,status,amount_cents,failure_reason,metadata";
+const attemptFields = "id,terminal_checkout_id,status,amount_cents,created_at,failure_reason,provider_status,metadata";
+const readerWindowMs = 30_000;
+const reconciliationMessage = "No approval after 30 seconds. Checking the payment with Payarc.";
 
-const stateResponse = (attempt: PayarcConnectAttempt, state = attempt.status, reason = attempt.failure_reason ?? undefined) =>
-  Response.json({ payment_id: attempt.id, amount_cents: attempt.amount_cents, state, ...(reason ? { reason } : {}) }, { headers: { "Cache-Control": "no-store" } });
+function expired(attempt: PayarcConnectAttempt) {
+  return Date.now() - Date.parse(attempt.metadata.payarc_connect_dispatched_at ?? attempt.created_at ?? "") >= readerWindowMs;
+}
+
+function canRestart(attempt: PayarcConnectAttempt, state: PayarcConnectAttempt["status"], providerStatus?: string | null) {
+  if (attempt.metadata.payarc_connect_manual_cancel_at || !expired(attempt)) return false;
+  return (state === "voided" && Boolean(attempt.metadata.payarc_connect_timeout_cancel_at)) ||
+    (state === "failed" && providerStatus === "100001 TIMEOUT");
+}
+
+const stateResponse = (attempt: PayarcConnectAttempt, state = attempt.status, reason = attempt.failure_reason ?? undefined, providerStatus = attempt.provider_status) =>
+  Response.json({
+    payment_id: attempt.id, amount_cents: attempt.amount_cents, state, ...(reason ? { reason } : {}),
+    ...(state === "pending" && expired(attempt) ? { reconciling: true } : {}),
+    ...(canRestart(attempt, state, providerStatus) ? { retry_reader: true } : {}),
+  }, { headers: { "Cache-Control": "no-store" } });
 
 export async function getPayarcConnectReader(access: Pick<CurrentAccess, "workspace_id" | "location_id">, loadConnection = false) {
   // A configured counter owns this tender, even if setup is incomplete.
@@ -73,7 +90,59 @@ export async function readPayarcConnectAttempt(service: Service, paymentId: stri
   return data ? payarcConnectAttemptSchema.parse(data) : null;
 }
 
-export async function handlePayarcConnectPayment(access: CurrentAccess, request: TerminalRequest, setup: NonNullable<Awaited<ReturnType<typeof getPayarcConnectReader>>>, startedAt = performance.now()) {
+async function checkReaderPayment(service: Service, config: PayarcConnectConfig, token: string, attempt: PayarcConnectAttempt, traceId: string) {
+  const body = await readPayarcConnectSale(config, token, traceId).catch((error: unknown) => {
+    if (!expired(attempt)) throw error;
+    return null;
+  });
+  const outcome = payarcConnectOutcome(body, attempt);
+  if (outcome) {
+    const state = await applyPayarcConnectOutcome(service, attempt, body);
+    return {
+      state,
+      reason: state === outcome.status ? outcome.failureReason : undefined,
+      providerStatus: state === outcome.status ? outcome.providerStatus : undefined,
+    };
+  }
+  if (!expired(attempt)) return { state: "pending" as const };
+
+  // An apparent approval with a mismatched amount or reference needs review.
+  // Cancellation is only a request; the ledger stays pending until Payarc confirms.
+  const reported = body as { status?: unknown; amount?: { approved?: unknown } } | null;
+  const status = typeof reported?.status === "string" ? reported.status.trim().toUpperCase() : "";
+  if (["APPROVED", "SUCCESS"].includes(status) || Number(reported?.amount?.approved) > 0) {
+    return { state: "pending" as const, reason: "Payarc reported a possible approval. Check this payment before retrying." };
+  }
+  const { data: claimed, error } = await service.rpc("wayne_claim_payarc_reader_cancellation", {
+    target_payment_id: attempt.id, target_trace_id: traceId,
+  });
+  if (error) throw error;
+  if (claimed) {
+    const accepted = await cancelPayarcConnectSale(config, token, traceId, config.serial, traceId);
+    return { state: "pending" as const, reason: accepted
+      ? "Reader cancellation requested. Waiting for Payarc to confirm."
+      : "Payarc has not confirmed cancellation. The POS is checking the original payment." };
+  }
+  return { state: "pending" as const, reason: reconciliationMessage };
+}
+
+async function checkAfterReaderDeadline(service: Service, config: PayarcConnectConfig, paymentId: string) {
+  await wait(readerWindowMs);
+  for (const delay of [0, 2_000, 5_000]) {
+    if (delay) await wait(delay);
+    try {
+      const attempt = await readPayarcConnectAttempt(service, paymentId);
+      if (attempt?.status !== "pending" || !attempt.terminal_checkout_id ||
+          attempt.metadata.environment !== config.environment || attempt.metadata.payarc_connect_serial !== config.serial) return;
+      const result = await checkReaderPayment(service, config, await payarcConnectAccessToken(config), attempt, attempt.terminal_checkout_id);
+      if (result.state !== "pending") return;
+    } catch {
+      logger.warn("payarc_connect.background_check_failed", { payment_id: paymentId });
+    }
+  }
+}
+
+export async function handlePayarcConnectPayment(access: CurrentAccess, request: TerminalRequest, setup: NonNullable<Awaited<ReturnType<typeof getPayarcConnectReader>>>, startedAt = performance.now(), defer?: (task: () => Promise<void>) => void) {
   if (!setup.ready) return Response.json({ error: "The PAX reader setup is incomplete." }, { status: 503 });
   const { config, reader } = setup;
   if (request.terminal_id !== reader.id) return Response.json({ error: "That reader is unavailable at this counter." }, { status: 404 });
@@ -123,8 +192,11 @@ export async function handlePayarcConnectPayment(access: CurrentAccess, request:
         const state = await saveState(service, attempt.id, { status: "failed", provider_status: sale.rejected, failure_reason: reason });
         return stateResponse(attempt, state, reason);
       }
-      if (sale.traceId) await saveState(service, attempt.id, { status: "pending", trace_id: sale.traceId });
-      else logger.warn("payarc_connect.sale_unconfirmed", { payment_id: attempt.id });
+      if (sale.traceId) {
+        const state = await saveState(service, attempt.id, { status: "pending", trace_id: sale.traceId });
+        if (state === "pending") defer?.(() => checkAfterReaderDeadline(service, config, attempt.id));
+        else return stateResponse(attempt, state);
+      } else logger.warn("payarc_connect.sale_unconfirmed", { payment_id: attempt.id });
     } catch (error) {
       logger.error("payarc_connect.sale_result_not_saved", error, { payment_id: attempt.id });
       // The sale may already be on the reader. The callback can bind the trace
@@ -157,17 +229,28 @@ export async function handlePayarcConnectPayment(access: CurrentAccess, request:
   try {
     const token = await payarcConnectAccessToken(config);
     if (cancelling) {
+      const { data: claimed, error } = await service.rpc("wayne_claim_payarc_reader_cancellation", {
+        target_payment_id: attempt.id, target_trace_id: attempt.terminal_checkout_id, manual_request: true,
+      });
+      if (error) throw error;
+      if (!claimed) {
+        const latest = await readPayarcConnectAttempt(service, attempt.id);
+        return stateResponse(latest ?? attempt);
+      }
       const accepted = await cancelPayarcConnectSale(config, token, attempt.terminal_checkout_id, config.serial);
       if (accepted) return stateResponse(attempt, "pending", "Cancellation requested. Waiting for the reader to confirm.");
       return Response.json({ error: "Payarc could not cancel the reader payment. The POS is still checking its result." }, { status: 409 });
     }
-    const body = await readPayarcConnectSale(config, token, attempt.terminal_checkout_id);
-    const state = await applyPayarcConnectOutcome(service, attempt, body);
-    const outcome = state === "failed" ? payarcConnectOutcome(body, attempt) : null;
-    return stateResponse(attempt, state, outcome?.failureReason);
+    const { state, reason, providerStatus } = await checkReaderPayment(service, config, token, attempt, attempt.terminal_checkout_id);
+    if (state === "failed" || state === "voided") {
+      // A simultaneous manual cancellation must take precedence over auto-retry.
+      const latest = await readPayarcConnectAttempt(service, attempt.id);
+      return stateResponse(latest ?? attempt, state, reason, providerStatus);
+    }
+    return stateResponse(attempt, state, reason, providerStatus);
   } catch {
     if (cancelling) return Response.json({ error: "The POS could not confirm the cancellation with Payarc." }, { status: 503 });
     // Polling remains available while a callback or later lookup resolves the attempt.
-    return stateResponse(attempt);
+    return stateResponse(attempt, "pending", expired(attempt) ? reconciliationMessage : undefined);
   }
 }

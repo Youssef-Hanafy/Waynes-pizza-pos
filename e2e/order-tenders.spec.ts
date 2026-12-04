@@ -219,7 +219,12 @@ test("checkout recovers when Payarc card entry never returns a token", async ({ 
   await expect.poll(() => sales).toBe(1);
 });
 
-for (const tipCents of [500, 0]) test(`PAX Pay sends the total once after the tablet chooses ${tipCents ? "$5" : "No tip"}`, async ({ page, context }) => {
+for (const { tipCents, timeoutRestart } of [
+  { tipCents: 500, timeoutRestart: false },
+  { tipCents: 0, timeoutRestart: false },
+  { tipCents: 0, timeoutRestart: true },
+]) test(timeoutRestart ? "PAX restarts the same order once after confirmed timeout cancellation"
+  : `PAX Pay sends the total once after the tablet chooses ${tipCents ? "$5" : "No tip"}`, async ({ page, context }) => {
   const readerId = "7d000000-0000-4000-8000-000000000030";
   const paymentId = "7d000000-0000-4000-8000-000000000031";
   let screenState: Record<string, unknown> = {};
@@ -227,6 +232,7 @@ for (const tipCents of [500, 0]) test(`PAX Pay sends the total once after the ta
   const totalCents = 3000 + tipCents;
   const totalLabel = `$${(totalCents / 100).toFixed(2)}`;
   let readerState: "pending" | "captured" | "voided" = "pending";
+  let reconciling = false;
   const sales: Array<Record<string, unknown>> = [];
   let finishTipSave: () => void = () => {};
   const tipSaveGate = new Promise<void>((resolve) => { finishTipSave = resolve; });
@@ -258,8 +264,15 @@ for (const tipCents of [500, 0]) test(`PAX Pay sends the total once after the ta
       if (tipCents) return route.fulfill({ status: 409, json: { error: "Payarc has not confirmed the request on this reader. The POS cannot send a cancellation yet." } });
       return route.fulfill({ json: { payment_id: paymentId, state: "pending", reason: "Cancellation requested. Waiting for the reader to confirm." } });
     }
-    if (payload.action === "start") sales.push(payload);
-    return route.fulfill({ json: { payment_id: paymentId, amount_cents: totalCents, state: readerState } });
+    if (payload.action === "start") {
+      sales.push(payload);
+      if (timeoutRestart && sales.length > 1) readerState = "pending";
+    }
+    return route.fulfill({ json: {
+      payment_id: paymentId, amount_cents: totalCents, state: readerState,
+      ...(timeoutRestart && reconciling && readerState === "pending" ? { reconciling: true } : {}),
+      ...(timeoutRestart && readerState === "voided" ? { retry_reader: true } : {}),
+    } });
   });
   await page.route("**/api/pos/orders/*/tip", async (route) => {
     expect(route.request().postDataJSON()).toEqual({ tip_cents: tipCents });
@@ -303,6 +316,20 @@ for (const tipCents of [500, 0]) test(`PAX Pay sends the total once after the ta
   await expect.poll(() => sales.length).toBe(1);
   expect(sales[0]).toMatchObject({ expected_amount_cents: totalCents, terminal_id: readerId });
   await expect(tablet.getByText(totalLabel, { exact: true })).toBeVisible();
+  if (timeoutRestart) {
+    reconciling = true;
+    await expect(page.getByRole("button", { name: "Continue with other orders" })).toBeVisible();
+    expect(sales).toHaveLength(1);
+    readerState = "voided";
+    await expect.poll(() => sales.length).toBe(2);
+    expect(sales[1]).toMatchObject({ order_id: sales[0].order_id, expected_amount_cents: totalCents, terminal_id: readerId });
+    expect(sales[1].idempotency_key).not.toEqual(sales[0].idempotency_key);
+    readerState = "voided";
+    await expect(page.getByRole("alert")).toHaveText("The reader cancelled the payment.");
+    await expect(page.getByRole("button", { name: `Charge ${totalLabel} on the reader` })).toBeEnabled();
+    expect(sales).toHaveLength(2);
+    return;
+  }
   await page.getByRole("button", { name: "Cancel on reader" }).click();
   if (tipCents) {
     await expect(page.getByRole("alert")).toHaveText("Payarc has not confirmed the request on this reader. The POS cannot send a cancellation yet.");

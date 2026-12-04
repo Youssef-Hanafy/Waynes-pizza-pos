@@ -37,15 +37,48 @@ describe("PAX A35 payment ledger", () => {
       target_location_id: locationId, terminal_serial: serial, request_key: key, expected_cents: amount,
       split_cents: null, actor_id: ownerId,
     });
-    expect((await begin(first.orderId, first.amount)).error?.code).toBe("40001");
+    expect((await begin(first.orderId, first.amount)).error).toMatchObject({
+      code: "22023", message: "The order total changed. Review it before charging.",
+    });
     const opened = await begin(first.orderId, first.amount + 500);
     expect(opened.error).toBeNull();
     expect(opened.data).toMatchObject({ duplicate: false, metadata: { payarc_connect_tip_cents: 500 } });
     const attempt = payarcConnectAttemptSchema.parse(opened.data);
     expect((await begin(first.orderId, first.amount + 500)).data).toMatchObject({ id: attempt.id, duplicate: true });
-    expect((await begin(second.orderId, second.amount + 500)).error?.code).toBe("40001");
+    expect((await begin(second.orderId, second.amount + 500)).error).toMatchObject({
+      code: "22023", message: "A payment is already in progress on this order or reader",
+    });
+
+    const { rows: [line] } = await db.admin.query("select pos_line from public.order_items where order_id=$1 limit 1", [first.orderId]);
+    for (const change of ["wayne_pos_edit_items", "wayne_pos_add_items"]) {
+      await db.admin.query("begin; set local role authenticated");
+      try {
+        await db.admin.query("select set_config('request.jwt.claim.sub', $1, true)", [ownerId]);
+        const payload = { idempotency_key: randomUUID(), items: [line.pos_line] };
+        await expect(db.admin.query(`select public.${change}($1, $2)`, [first.orderId, payload]))
+          .rejects.toMatchObject({
+            code: "22023", message: "A card payment is in progress on this order. Finish or cancel it first.",
+          });
+      } finally {
+        await db.admin.query("rollback");
+      }
+    }
 
     const traceId = randomUUID();
+    const claimArgs = { target_payment_id: attempt.id, target_trace_id: traceId };
+    expect(await service.api.rpc("wayne_claim_payarc_reader_cancellation", claimArgs)).toMatchObject({ data: false, error: null });
+    expect(await service.api.rpc("wayne_settle_payarc_connect_payment", {
+      target_payment_id: attempt.id, payload: { status: "pending", trace_id: traceId },
+    })).toMatchObject({ data: "pending", error: null });
+    expect(await service.api.rpc("wayne_claim_payarc_reader_cancellation", claimArgs)).toMatchObject({ data: false, error: null });
+    await db.admin.query(`update public.payments set metadata = metadata ||
+      jsonb_build_object('payarc_connect_dispatched_at', now() - interval '31 seconds') where id = $1`, [attempt.id]);
+    const otherRegister = await db.service();
+    const claims = await Promise.all([
+      service.api.rpc("wayne_claim_payarc_reader_cancellation", claimArgs),
+      otherRegister.api.rpc("wayne_claim_payarc_reader_cancellation", claimArgs),
+    ]);
+    expect(claims).toEqual(expect.arrayContaining([{ data: true, error: null }, { data: false, error: null }]));
     const chargeId = randomUUID();
     const approval = {
       traceId, transactionId: attempt.metadata.payarc_connect_ref, transType: "SALE", status: "SUCCESS", chargeId,
@@ -53,6 +86,7 @@ describe("PAX A35 payment ledger", () => {
     };
     expect(await applyPayarcConnectOutcome(service.api, attempt, { ...approval, status: "TIMEOUT" })).toBe("pending");
     expect(await applyPayarcConnectOutcome(service.api, attempt, approval)).toBe("captured");
+    expect(await service.api.rpc("wayne_claim_payarc_reader_cancellation", claimArgs)).toMatchObject({ data: false, error: null });
     expect(await applyPayarcConnectOutcome(service.api, attempt, approval)).toBe("captured");
     expect(await applyPayarcConnectOutcome(service.api, attempt, {
       ...approval,

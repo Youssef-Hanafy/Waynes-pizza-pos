@@ -52,7 +52,7 @@ export function CustomerTipStep({ order, onDone, requireAnswer }: { order: OpenO
         if (!response.ok) throw new Error(await readError(response, "The tip could not be added."));
         return await response.json() as { total_cents: number };
       },
-      showPay: (totalCents, tipCents) => showOnCustomerScreen({ phase: "pay", order_number: ticketNumber(order), ...(tipCents ? { tip_cents: tipCents } : {}), total_cents: totalCents, message: "Please pay on the card reader." }),
+      showPay: (totalCents, tipCents) => showOnCustomerScreen({ phase: "pay", order_number: ticketNumber(order), ...(tipCents ? { tip_cents: tipCents } : {}), total_cents: totalCents, message: requireAnswer ? "Connecting to the card reader…" : "Please pay on the card reader." }),
       onDone: (totalCents) => onDone(totalCents === order.total_cents ? order : { ...order, total_cents: totalCents }),
       onView: setView,
     });

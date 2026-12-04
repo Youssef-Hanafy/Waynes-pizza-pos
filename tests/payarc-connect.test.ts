@@ -88,16 +88,82 @@ describe("Payarc Connect V3", () => {
     const send = vi.fn().mockResolvedValueOnce(Response.json({ ErrorCode: 0, BearerTokenInfo: { AccessToken: "connect-token" } }))
       .mockResolvedValueOnce(Response.json({ traceId, response: { status: "SUCCESS" } }));
     vi.stubGlobal("fetch", send);
+    const defer = vi.fn();
 
     const payment = handlePayarcConnectPayment({ workspace_id: workspaceId, profile_id: randomUUID() } as CurrentAccess, {
       action: "start", terminal_id: reader.id, order_id: randomUUID(), idempotency_key: randomUUID(), expected_amount_cents: attempt.amount_cents,
-    }, { ready: true, config, reader, connection });
+    }, { ready: true, config, reader, connection }, performance.now(), defer);
     expect(rpc).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledExactlyOnceWith(`${config.loginOrigin}/Login`, expect.anything());
     reservation.resolve({ data: attempt, error: null });
 
     await expect((await payment).json()).resolves.toMatchObject({ state: "pending", payment_id: attempt.id });
     expect(send).toHaveBeenNthCalledWith(2, `${config.apiOrigin}/v3/transactions/sale`, expect.anything());
+    expect(defer).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
+  });
+
+  it.each([
+    { elapsed: 29_999, approved: false, claimed: false, calls: 1, state: "pending" },
+    { elapsed: 30_000, approved: false, claimed: true, calls: 2, state: "pending" },
+    { elapsed: 31_000, approved: false, claimed: false, calls: 1, state: "pending" },
+    { elapsed: 30_000, approved: true, claimed: false, calls: 1, state: "captured" },
+  ])("reconciles a reader payment at $elapsed ms (approved: $approved, claim: $claimed)", async ({ elapsed, approved, claimed, calls, state }) => {
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const config = payarcConnectConfig({ ...env, PAYARC_CONNECT_API_TOKEN: "verified-connect-token" })!;
+    const fetchApi = vi.fn()
+      .mockResolvedValueOnce(approved ? Response.json(approval) : Response.json({}, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({}));
+    vi.stubGlobal("fetch", fetchApi);
+    const query = {
+      select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn().mockResolvedValue({ data: {
+        ...attempt, terminal_checkout_id: traceId, created_at: new Date(now - elapsed - 2000).toISOString(),
+        metadata: { ...attempt.metadata, payarc_connect_dispatched_at: new Date(now - elapsed).toISOString() },
+      }, error: null }),
+    };
+    const rpc = vi.fn().mockResolvedValue({ data: approved ? "captured" : claimed, error: null });
+    vi.spyOn(supabaseServer, "createServiceSupabaseClient").mockReturnValue({
+      from: vi.fn().mockReturnValue(query), rpc,
+    } as unknown as ReturnType<typeof supabaseServer.createServiceSupabaseClient>);
+    const reader = { id: randomUUID(), label: "PAX A35", payarc_connect: true as const };
+    const result = await handlePayarcConnectPayment({ workspace_id: randomUUID() } as CurrentAccess, {
+      action: "status", terminal_id: reader.id, order_id: randomUUID(), idempotency_key: randomUUID(), payment_id: attempt.id,
+    }, { ready: true, config, reader, connection: undefined });
+    await expect(result.json()).resolves.toMatchObject({ state, ...(elapsed >= 30_000 && !approved ? { reconciling: true } : {}) });
+    expect(fetchApi).toHaveBeenCalledTimes(calls);
+    if (approved) expect(rpc).toHaveBeenCalledExactlyOnceWith("wayne_settle_payarc_connect_payment", expect.anything());
+    else if (elapsed < 30_000) expect(rpc).not.toHaveBeenCalled();
+    else expect(rpc).toHaveBeenCalledExactlyOnceWith("wayne_claim_payarc_reader_cancellation", {
+      target_payment_id: attempt.id, target_trace_id: traceId,
+    });
+    if (claimed) expect(fetchApi).toHaveBeenNthCalledWith(2, `${config.apiOrigin}/v3/transactions/${traceId}/cancel`, expect.objectContaining({
+      method: "POST", headers: expect.objectContaining({ "X-Idempotency-Key": traceId }),
+    }));
+  });
+
+  it.each([false, true])("only offers a restart for a confirmed timeout cancellation (manual: %s)", async (manual) => {
+    const old = new Date(Date.now() - 35_000).toISOString();
+    const settled = {
+      ...attempt, terminal_checkout_id: traceId, status: "voided",
+      metadata: { ...attempt.metadata, payarc_connect_dispatched_at: old, payarc_connect_timeout_cancel_at: old,
+        ...(manual ? { payarc_connect_manual_cancel_at: old } : {}) },
+    };
+    const query = {
+      select: vi.fn().mockReturnThis(), eq: vi.fn().mockReturnThis(),
+      maybeSingle: vi.fn().mockResolvedValue({ data: settled, error: null }),
+    };
+    vi.spyOn(supabaseServer, "createServiceSupabaseClient").mockReturnValue({
+      from: vi.fn().mockReturnValue(query),
+    } as unknown as ReturnType<typeof supabaseServer.createServiceSupabaseClient>);
+    const config = payarcConnectConfig({ ...env, PAYARC_CONNECT_API_TOKEN: "verified-connect-token" })!;
+    const reader = { id: randomUUID(), label: "PAX A35", payarc_connect: true as const };
+    const result = await handlePayarcConnectPayment({ workspace_id: randomUUID() } as CurrentAccess, {
+      action: "status", terminal_id: reader.id, order_id: randomUUID(), idempotency_key: randomUUID(), payment_id: attempt.id,
+    }, { ready: true, config, reader, connection: undefined });
+    const body = await result.json();
+    expect(body.state).toBe("voided");
+    expect(Boolean(body.retry_reader)).toBe(!manual);
   });
 
   it.each([200, 400])("responds to a Payarc %i cancellation without a second network call", async (status) => {
@@ -108,9 +174,9 @@ describe("Payarc Connect V3", () => {
       eq: vi.fn().mockReturnThis(),
       maybeSingle: vi.fn().mockResolvedValue({ data: { ...attempt, terminal_checkout_id: traceId }, error: null }),
     };
-    const settle = vi.fn();
+    const claim = vi.fn().mockResolvedValue({ data: true, error: null });
     vi.spyOn(supabaseServer, "createServiceSupabaseClient").mockReturnValue({
-      from: vi.fn().mockReturnValue(query), rpc: settle,
+      from: vi.fn().mockReturnValue(query), rpc: claim,
     } as unknown as ReturnType<typeof supabaseServer.createServiceSupabaseClient>);
     const config = payarcConnectConfig({ ...env, PAYARC_CONNECT_API_TOKEN: "verified-connect-token" })!;
     const reader = { id: randomUUID(), label: "PAX A35", payarc_connect: true as const };
@@ -122,7 +188,9 @@ describe("Payarc Connect V3", () => {
       `https://testpayarcconnectapi.payarc.net/v3/transactions/${traceId}/cancel`,
       expect.objectContaining({ method: "POST", body: JSON.stringify({ tenantId: config.mid, terminalId: config.serial }) }),
     );
-    expect(settle).not.toHaveBeenCalled();
+    expect(claim).toHaveBeenCalledExactlyOnceWith("wayne_claim_payarc_reader_cancellation", {
+      target_payment_id: attempt.id, target_trace_id: traceId, manual_request: true,
+    });
     expect(result.status).toBe(status === 200 ? 200 : 409);
     if (status === 200) await expect(result.json()).resolves.toMatchObject({ state: "pending", payment_id: attempt.id });
   });
@@ -196,6 +264,20 @@ describe("Payarc Connect V3", () => {
     expect(payarcConnectOutcome(timedOut, attempt)).toMatchObject({ status: "failed", providerStatus: "100001 TIMEOUT" });
     expect(payarcConnectOutcome({ ...timedOut, error: null }, attempt)).toBeNull();
     expect(payarcConnectOutcome({ ...timedOut, amount: { ...timedOut.amount, approved: 100 } }, attempt)).toBeNull();
+  });
+
+  it("releases a matched Payarc 100003 decline with no approval", () => {
+    const declined = {
+      ...approval, status: "100003 DECLINE / 48-General Error", error: { code: "TRANSACTION_FAILED" },
+      amount: { total: 0, approved: 0, currency: "USD" },
+    };
+    expect(payarcConnectOutcome(declined, { ...attempt, terminal_checkout_id: traceId }))
+      .toMatchObject({ status: "failed", traceId, providerStatus: "100003 DECLINE / 48-GENERAL ERROR" });
+    expect(payarcConnectOutcome({ ...declined, amount: { ...declined.amount, approved: 1 } }, attempt)).toBeNull();
+    expect(payarcConnectOutcome({ ...declined, amount: undefined }, attempt)).toBeNull();
+    expect(payarcConnectOutcome({ ...declined, error: null }, attempt)).toBeNull();
+    expect(payarcConnectOutcome({ ...declined, transactionId: "other" }, attempt)).toBeNull();
+    expect(payarcConnectOutcome(declined, { ...attempt, terminal_checkout_id: randomUUID() })).toBeNull();
   });
 
   it("accepts a matching approval before a trace has been written and rejects mismatched or ambiguous results", () => {

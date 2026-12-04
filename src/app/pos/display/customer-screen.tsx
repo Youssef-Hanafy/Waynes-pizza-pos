@@ -206,7 +206,8 @@ function OrderView({ state }: { state: DisplayState }) {
       {state.lines.length ? <ul className="mt-3 divide-y divide-wayne-border">{state.lines.map((line, index) => <li className="flex justify-between gap-4 py-3" key={`${line.name}-${index}`}>
         <div className="min-w-0"><p className="text-2xl font-black">{line.quantity > 1 ? `${line.quantity} × ` : ""}{line.name}</p>{line.detail ? <p className="text-base text-wayne-muted">{line.detail}</p> : null}</div>
         <p className="text-2xl font-bold tabular-nums">{formatCents(line.cents)}</p>
-      </li>)}</ul> : <p className="mt-6 text-2xl text-wayne-muted">{state.phase === "pay" ? "Ready to pay." : "Adding items…"}</p>}
+      </li>)}</ul> : state.phase === "pay" && state.message ? null
+        : <p className="mt-6 text-2xl text-wayne-muted">{state.phase === "pay" ? "Ready to pay." : "Adding items…"}</p>}
     </section>
     <section className="flex flex-col justify-end rounded-3xl bg-white p-5 shadow-sm">
       {state.message ? <p className="mb-4 text-2xl font-bold">{state.message}</p> : null}
