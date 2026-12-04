@@ -60,7 +60,7 @@ export interface PaymentProvider {
   /** Charge only an added order balance using the card behind an earlier payment. */
   createAdditionalPayment?(input: { originalProviderPaymentId: string; amountCents: number; idempotencyKey: string; referenceId: string }): Promise<ProviderPayment>;
   /** Charge a card tokenized in the browser. */
-  createOnlinePayment(input: { amountCents: number; idempotencyKey: string; sourceId: string; referenceId: string; note: string; verificationToken?: string | null }): Promise<ProviderPayment>;
+  createOnlinePayment(input: { amountCents: number; idempotencyKey: string; sourceId: string; referenceId: string; note: string; verificationToken?: string | null; authorizeOnly?: boolean }): Promise<ProviderPayment>;
   /** Create an online PaymentIntent before Stripe.js collects the card details. */
   createOnlinePaymentIntent(input: { amountCents: number; idempotencyKey: string; referenceId: string; note: string; paymentId: string; receiptEmail?: string | null;
     /** Only HOLD this much on the card (manual capture); charged later with capturePayment. */
@@ -78,7 +78,7 @@ export interface PaymentProvider {
   getCardPresentPayment(checkoutId: string): Promise<ProviderTerminalCheckout>;
   cancelCardPresentPayment(checkoutId: string): Promise<ProviderTerminalCheckout>;
   /** Charge a held card. amountCents (≤ the hold) charges less than the hold and releases the rest. */
-  capturePayment(providerPaymentId: string, options?: { amountCents?: number; idempotencyKey?: string }): Promise<ProviderPayment>;
+  capturePayment(providerPaymentId: string, options?: { amountCents?: number; tipCents?: number; idempotencyKey?: string }): Promise<ProviderPayment>;
   /** Set the existing charge's processor tip; never create another charge. */
   adjustTip?(providerPaymentId: string, input: { tipCents: number; idempotencyKey: string }): Promise<ProviderPayment>;
   voidPayment(providerPaymentId: string): Promise<ProviderPayment>;

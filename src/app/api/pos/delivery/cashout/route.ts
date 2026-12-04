@@ -53,7 +53,9 @@ export async function POST(request: Request) {
         order_id: order.order_id,
         tip_cents: Math.max(0, tipFor.get(order.order_id) ?? 0),
         payment_id: order.tip_payment_id,
+        payarc_driver_capture: order.payarc_driver_capture,
       })),
+      driverId: driver.driver_id,
       keyPrefix: "driver-cashout",
     })
     : { captures: [], skipped: [], problems: [], retryable_tips: [] };

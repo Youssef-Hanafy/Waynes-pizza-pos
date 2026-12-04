@@ -10,11 +10,11 @@ import { formatCents } from "@/lib/menu/schemas";
 import { uuid } from "@/lib/uuid";
 
 /** One immutable payment submission. An uncertain result can only be checked/replayed. */
-export function PayarcKeyedTender({ config, orderId, customerName, totalCents, splitCents, allowTip, busy, setBusy, onLock, onError, onPaid, onTotalChanged }: {
+export function PayarcKeyedTender({ config, orderId, customerName, totalCents, splitCents, delivery, allowTip, busy, setBusy, onLock, onError, onPaid, onTotalChanged }: {
   config: Extract<CheckoutPaymentConfig, { provider: "payarc" }>;
-  orderId: string; customerName: string; totalCents: number; splitCents?: number; allowTip: boolean;
+  orderId: string; customerName: string; totalCents: number; splitCents?: number; delivery?: boolean; allowTip: boolean;
   busy: boolean; setBusy: (value: boolean) => void; onLock?: (value: boolean) => void;
-  onError: (message: string) => void; onPaid: (totalCents: number) => void; onTotalChanged: (totalCents: number) => void;
+  onError: (message: string) => void; onPaid: (totalCents: number, held: boolean) => void; onTotalChanged: (totalCents: number) => void;
 }) {
   const tokenize = useRef<Tokenizer | null>(null);
   const submission = useRef<Record<string, unknown> | null>(null);
@@ -54,7 +54,11 @@ export function PayarcKeyedTender({ config, orderId, customerName, totalCents, s
       });
       const body = await response.json().catch(() => null) as { payment_id?: string; payment_status?: string; error?: string } | null;
       if (body?.payment_id) paymentId.current = body.payment_id;
-      if (body?.payment_status === "captured") { submission.current = null; onLock?.(false); setUnknown(false); onPaid(payableCents.current); return; }
+      if (body?.payment_status === "captured" || body?.payment_status === "authorized") {
+        submission.current = null; onLock?.(false); setUnknown(false);
+        onPaid(payableCents.current, body.payment_status === "authorized");
+        return;
+      }
       if (body?.payment_status === "failed" || body?.payment_status === "voided") {
         submission.current = null; paymentId.current = null; requestKey.current = `payarc-keyed-${uuid()}`; onLock?.(false); setUnknown(false);
         throw new Error(body.error ?? "The card did not complete. Review the card details before trying again.");
@@ -65,9 +69,9 @@ export function PayarcKeyedTender({ config, orderId, customerName, totalCents, s
   }
   return <div className="rounded-2xl border-2 border-wayne-green p-3">
     <h2 className="text-xl font-black">Key in the card</h2>
-    <p className="mt-1 text-sm text-wayne-muted">{customerName} · add any tip before payment. Extra slip tips can be added before batching.</p>
+    <p className="mt-1 text-sm text-wayne-muted">{customerName} · {delivery ? "Add the signed-slip tip at driver cash-out." : "Add any tip before payment."}</p>
     {allowTip ? <Input disabled={busy || unknown} label="Tip before payment ($)" name="payarc_tip" inputMode="decimal" value={tip} onChange={(event) => setTip(event.target.value)} /> : null}
     <div className={unknown ? "pointer-events-none mt-2 opacity-50" : "mt-2"}><PayarcCardField compact config={config} onReady={onReady} onStatus={onStatus} /></div>
-    <Button className="mt-3 w-full text-xl" disabled={busy || (!ready && !unknown)} onClick={() => { void submit(); }} size="lg">{busy ? "Checking Payarc…" : unknown ? "Check this payment again" : `Charge ${formatCents(baseCents + (allowTip && /^\d+(\.\d{1,2})?$/.test(tip) ? Math.round(Number(tip) * 100) : 0))}`}</Button>
+    <Button className="mt-3 w-full text-xl" disabled={busy || (!ready && !unknown)} onClick={() => { void submit(); }} size="lg">{busy ? "Checking Payarc…" : unknown ? "Check this payment again" : `${delivery ? "Approve" : "Charge"} ${formatCents(baseCents + (allowTip && /^\d+(\.\d{1,2})?$/.test(tip) ? Math.round(Number(tip) * 100) : 0))}`}</Button>
   </div>;
 }

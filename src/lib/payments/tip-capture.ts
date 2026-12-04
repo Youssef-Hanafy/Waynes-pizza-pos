@@ -8,6 +8,7 @@ import type { TipRetry } from "@/lib/tips/schemas";
 
 import { runTipOperation, TipDeclinedError } from "./tip-operation";
 import { runPayarcTipOperation } from "./payarc-tip-operation";
+import { capturePayarcDelivery } from "./payarc-delivery-capture";
 import { paymentConnectionSchema } from "./capabilities";
 import { buildWebhookProvider } from "./registry";
 
@@ -15,7 +16,7 @@ import { buildWebhookProvider } from "./registry";
 
 type Service = ReturnType<typeof createServiceSupabaseClient>;
 
-export type TipRequest = { order_id: string; tip_cents: number; /** Recovery targets the saved payment, even if the order has other tenders. */ payment_id?: string; retry_decline_id?: string };
+export type TipRequest = { order_id: string; tip_cents: number; /** Recovery targets the saved payment, even if the order has other tenders. */ payment_id?: string; retry_decline_id?: string; payarc_driver_capture?: boolean };
 
 export type TipCapture = {
   order_id: string;
@@ -52,6 +53,7 @@ export async function captureHeldCards(options: {
   requests: TipRequest[];
   /** Audit origin only. Never part of a financial idempotency key. */
   keyPrefix: string;
+  driverId?: string;
 }): Promise<TipCaptureResult> {
   const { service, workspaceId, requests } = options;
   const result: TipCaptureResult = { captures: [], skipped: [], problems: [], retryable_tips: [] };
@@ -67,6 +69,15 @@ export async function captureHeldCards(options: {
   let resolved: Awaited<ReturnType<typeof resolvePaymentProvider>> | null = null;
   const stripe = async () => (resolved ??= await resolvePaymentProvider("online", { workspaceId, locationId: options.locationId }));
 
+  const payarc = async (connectionId: string) => {
+    const { data, error } = await service.from("payment_connections").select("*")
+      .eq("id", connectionId).eq("workspace_id", workspaceId).eq("provider", "payarc").maybeSingle();
+    const connection = paymentConnectionSchema.safeParse(data);
+    const provider = !error && connection.success ? buildWebhookProvider(connection.data) : null;
+    if (!provider) throw new PaymentProviderError("The original Payarc connection is unavailable.", "NOT_CONFIGURED");
+    return provider;
+  };
+
   for (const request of requests) {
     const candidates = rows?.filter((row) => row.order_id === request.order_id) ?? [];
     const payment = request.payment_id ? candidates.find((row) => row.id === request.payment_id)
@@ -77,13 +88,20 @@ export async function captureHeldCards(options: {
     const label = `#${daily ?? (orderNumber.replace(/^W0*/, "") || payment.order_id.slice(0, 8))}`;
     const wanted = Math.max(0, Math.round(request.tip_cents || 0));
     try {
+      if (request.payarc_driver_capture) {
+        if (!options.driverId) throw new PaymentProviderError("Capture this card from driver cash-out.", "DRIVER_CASHOUT_REQUIRED");
+        result.captures.push(...await capturePayarcDelivery({
+          service, workspaceId, orderId: request.order_id, driverId: options.driverId, extraCents: wanted, payarc,
+        }));
+        continue;
+      }
       if (payment.provider === "payarc") {
         const metadata = payment.metadata as Record<string, unknown> | null;
-        const { data: rawConnection, error: connectionError } = await service.from("payment_connections").select("*")
-          .eq("id", metadata?.payarc_connection_id ?? "").eq("workspace_id", workspaceId).eq("provider", "payarc").maybeSingle();
-        const connection = paymentConnectionSchema.safeParse(rawConnection);
-        const provider = !connectionError && connection.success ? buildWebhookProvider(connection.data) : null;
-        if (!provider || !payment.provider_payment_id) throw new PaymentProviderError("The original Payarc connection is unavailable.", "NOT_CONFIGURED");
+        if (metadata?.payarc_driver_capture) throw new PaymentProviderError("Capture this card from driver cash-out.", "DRIVER_CASHOUT_REQUIRED");
+        if (!payment.provider_payment_id || typeof metadata?.payarc_connection_id !== "string") {
+          throw new PaymentProviderError("The original Payarc connection is unavailable.", "NOT_CONFIGURED");
+        }
+        const provider = await payarc(metadata.payarc_connection_id);
         result.captures.push(await runPayarcTipOperation({ service, workspaceId, paymentId: payment.id, providerPaymentId: payment.provider_payment_id, extraCents: wanted, provider }));
         continue;
       }

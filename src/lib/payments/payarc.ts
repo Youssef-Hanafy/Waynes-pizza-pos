@@ -54,11 +54,16 @@ export function createPayarcProvider(config: { apiToken: string; environment: "s
     return (data as { data: T }).data;
   }
   const readCharge = (id: string) => call<PayarcCharge>(`/charges/${encodeURIComponent(id)}`);
+  async function getPaymentStatus(id: string) {
+    const charge = await readCharge(id);
+    if (charge.id !== id) throw new PaymentProviderError("Payarc returned a different charge identity.", "PAYMENT_IDENTITY", true);
+    return mapPayarcCharge(charge);
+  }
   const unsupported = async (): Promise<never> => { throw new PaymentProviderError("This operation is not enabled for Payarc. Collect the tip before charging; card readers will be configured separately.", "UNSUPPORTED_OPERATION"); };
   return {
     code: "payarc",
-    async createOnlinePayment({ amountCents, idempotencyKey, sourceId, referenceId }) {
-      const charge = await call<PayarcCharge>("/charges", "POST", { amount: amountCents, currency: "usd", token_id: sourceId, capture: 1, statement_description: referenceId }, idempotencyKey);
+    async createOnlinePayment({ amountCents, idempotencyKey, sourceId, referenceId, authorizeOnly }) {
+      const charge = await call<PayarcCharge>("/charges", "POST", { amount: amountCents, currency: "usd", token_id: sourceId, capture: authorizeOnly ? 0 : 1, statement_description: referenceId }, idempotencyKey);
       if (!charge.id) throw new PaymentProviderError("Payarc returned no charge ID. Check Payarc before paying again.", "INVALID_RESPONSE", true);
       return mapPayarcCharge(charge);
     },
@@ -78,8 +83,15 @@ export function createPayarcProvider(config: { apiToken: string; environment: "s
     },
     createOnlinePaymentIntent: unsupported, getOnlinePaymentIntent: unsupported,
     createCardPresentPayment: unsupported, getCardPresentPayment: unsupported, cancelCardPresentPayment: unsupported,
-    // Delayed capture and post-payment tips stay disabled until merchant eligibility is confirmed.
-    capturePayment: unsupported,
+    async capturePayment(id, { amountCents, tipCents = 0, idempotencyKey } = {}) {
+      if (!amountCents || !Number.isSafeInteger(amountCents) || amountCents <= 0 ||
+          !Number.isSafeInteger(tipCents) || tipCents < 0 || tipCents >= amountCents) {
+        throw new PaymentProviderError("The Payarc capture amount or tip is invalid.", "INVALID_CAPTURE");
+      }
+      await call<unknown>(`/charges/${encodeURIComponent(id)}/capture`, "POST",
+        { amount: amountCents, ...(tipCents ? { tip_amount: tipCents } : {}) }, idempotencyKey, true);
+      return getPaymentStatus(id);
+    },
     async adjustTip(id, { tipCents, idempotencyKey }) {
       if (!Number.isSafeInteger(tipCents) || tipCents <= 0) throw new PaymentProviderError("The Payarc tip must be a positive amount in cents.", "INVALID_TIP");
       await call<unknown>(`/charges/${encodeURIComponent(id)}/tip_adjustment`, "POST", { tip: tipCents }, idempotencyKey, true);
@@ -106,11 +118,7 @@ export function createPayarcProvider(config: { apiToken: string; environment: "s
       if (found.charge_id !== providerPaymentId || cents(found.refund_amount) !== amountCents) throw new PaymentProviderError("The refund identity needs review.", "REFUND_IDENTITY", true);
       return mapRefund(found);
     },
-    async getPaymentStatus(id) {
-      const charge = await readCharge(id);
-      if (charge.id !== id) throw new PaymentProviderError("Payarc returned a different charge identity.", "PAYMENT_IDENTITY", true);
-      return mapPayarcCharge(charge);
-    },
+    getPaymentStatus,
     // Payarc's public docs do not specify a signing scheme. Its dedicated receiver
     // uses a secret URL and an authoritative API read, never fabricated verification.
     handleWebhook() { return { eventId: "", eventType: "", signatureVerified: false, payload: {} }; },

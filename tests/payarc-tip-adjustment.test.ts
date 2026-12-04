@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { startTipPostgres, ownerId, workspaceId } from "./helpers/tip-postgres";
+import { capturePayarcDelivery } from "@/lib/payments/payarc-delivery-capture";
+import { executePayarcPayment, settlePayarcPayment, type PayarcAttempt } from "@/lib/payments/payarc-operation";
 import { runPayarcTipOperation } from "@/lib/payments/payarc-tip-operation";
 import { createPayarcProvider } from "@/lib/payments/payarc";
 import { cashoutSummary, type PosDeliveryOrder } from "@/lib/delivery/pos-board";
@@ -33,7 +35,7 @@ describe("Payarc adjustment and driver payout (real isolated PostgreSQL)", () =>
     connectionId = (await db.admin.query("select id from public.payment_connections where provider='payarc' and status<>'disabled' and workspace_id=$1", [workspaceId])).rows[0].id;
     await db.admin.query("update public.payment_connections set status='connected',verified_at=now() where id=$1", [connectionId]);
     await db.admin.query("insert into auth.users(id,email) values($1,'payarc-driver@example.invalid')", [driverId]);
-    await db.admin.query("update public.profiles set active=true,display_name='Payarc driver' where id=$1", [driverId]);
+    await db.admin.query("update public.profiles set active=true,display_name='Payarc driver',role_id=(select id from public.roles where code='driver') where id=$1", [driverId]);
   }, 120_000);
   afterAll(async () => { await db?.stop(); });
   afterEach(async () => { await db?.closeTestClients(); });
@@ -173,6 +175,78 @@ describe("Payarc adjustment and driver payout (real isolated PostgreSQL)", () =>
 
     const cashout = await owner("select public.wayne_pos_driver_cashout($1,'[]'::jsonb,'[]'::jsonb,'[]'::jsonb,'') value", [driverId]);
     expect(cashout.card_tips_cents).toBe(950);
+  });
+  it("holds both keyed delivery cards, reserves an explicit tip at cash-out, and recovers a partial capture", async () => {
+    const f = await db.fixture();
+    await db.admin.query("delete from public.payments where id=$1", [f.paymentId]);
+    await db.admin.query("update public.orders set is_test=false,source='phone',fulfillment_type='delivery',status='ready',payment_status='unpaid',tip_cents=0,total_cents=4730 where id=$1", [f.orderId]);
+    const { api } = await db.service();
+    const remote = new Map<string, ProviderPayment>();
+    const create = vi.fn(async ({ amountCents, referenceId }: { amountCents: number; referenceId: string }) => {
+      const id = `charge_${randomUUID()}`;
+      const payment: ProviderPayment = { providerPaymentId: id, status: "authorized", providerStatus: "authorized",
+        amountCents, tipAmountCents: 0, metadata: { wayne_payarc_reference: referenceId }, cardBrand: "visa",
+        cardLast4: "4242", receiptUrl: null, failureReason: null };
+      remote.set(id, payment);
+      return payment;
+    });
+    let loseSecond = true;
+    const capture = vi.fn(async (id: string, { amountCents, tipCents }: { amountCents: number; tipCents: number }) => {
+      if (!tipCents && loseSecond) throw new Error("Response lost before a readback was available");
+      return confirm(id, amountCents, tipCents);
+    });
+    const confirm = (id: string, amountCents: number, tipAmountCents: number) => {
+      const captured: ProviderPayment = { ...remote.get(id)!, status: "captured", providerStatus: "submitted_for_settlement", amountCents, tipAmountCents };
+      remote.set(id, captured);
+      return captured;
+    };
+    const provider = { code: "payarc", createOnlinePayment: create, capturePayment: capture, getPaymentStatus: async (id: string) => remote.get(id)! } as unknown as PaymentProvider;
+    async function authorize(expected: number, split: number | null) {
+      const args = { target_connection_id: connectionId, target_order_id: f.orderId, request_key: randomUUID(),
+        expected_cents: expected, split_cents: split, actor_id: ownerId };
+      const begun = await api.rpc("wayne_begin_payarc_keyed_payment", args);
+      expect(begun.error).toBeNull();
+      expect(begun.data).toMatchObject({ authorize_only: true });
+      const result = await executePayarcPayment(api, provider, connectionId, begun.data as PayarcAttempt, "test-token", args.request_key);
+      expect(result.status).toBe("authorized");
+      const retry = await api.rpc("wayne_begin_payarc_keyed_payment", args);
+      expect(retry.data).toMatchObject({ authorize_only: true, duplicate: true, payment_id: result.payment_id });
+      return (retry.data as PayarcAttempt).provider_payment_id!;
+    }
+    const original = await authorize(2912, 2912);
+    const extra = await authorize(1818, null);
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(create.mock.calls.every(([input]) => (input as { authorizeOnly?: boolean }).authorizeOnly)).toBe(true);
+    expect(capture).not.toHaveBeenCalled();
+    expect((await db.admin.query("select payment_status from public.orders where id=$1", [f.orderId])).rows[0].payment_status).toBe("authorized");
+    expect((await db.admin.query("select count(*)::int as count from public.print_jobs where order_id=$1 and job_type='tip_slip'", [f.orderId])).rows[0].count).toBe(1);
+    const run = (extraCents = 950) => capturePayarcDelivery({
+      service: api, workspaceId, orderId: f.orderId, driverId, extraCents, payarc: async () => provider,
+    });
+    await expect(run()).rejects.toThrow("open run");
+    await expect(settlePayarcPayment(api, connectionId, { ...remote.get(original)!, status: "captured", providerStatus: "submitted_for_settlement" })).rejects.toThrow("reconciliation");
+    expect(await owner("select public.wayne_pos_send_out($1,$2) value", [f.orderId, driverId])).toMatchObject({ sent: true });
+    expect((await db.admin.query("select amount_due_cents from public.delivery_assignments where order_id=$1", [f.orderId])).rows[0].amount_due_cents).toBe(0);
+    expect(capture).not.toHaveBeenCalled();
+    const view = async () => (await db.admin.query("select public.wayne_pos_delivery_order_json($1) value", [f.orderId])).rows[0].value;
+    expect(await view()).toMatchObject({ paid_by: "card_held", payarc_driver_capture: true, tip_cents: 0 });
+    const cashout = () => owner("select public.wayne_pos_driver_cashout($1,$2,'[]'::jsonb,'[]'::jsonb,'') value", [driverId, JSON.stringify([{ order_id: f.orderId, tip_cents: 950 }])]);
+    await expect(cashout()).rejects.toThrow("Confirm all held Payarc");
+    await expect(run()).rejects.toThrow("not confirmed");
+    expect(await view()).toMatchObject({ paid_by: "card_held", tip_cents: 0, total_cents: 4730 });
+    await expect(run(0)).rejects.toThrow("9.50");
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(capture).toHaveBeenNthCalledWith(1, original, expect.objectContaining({ amountCents: 3862, tipCents: 950 }));
+    expect(capture).toHaveBeenNthCalledWith(2, extra, expect.objectContaining({ amountCents: 1818, tipCents: 0 }));
+    loseSecond = false;
+    await expect(run()).rejects.toThrow("not confirmed");
+    expect(capture).toHaveBeenCalledTimes(2);
+    await settlePayarcPayment(api, connectionId, confirm(extra, 1818, 0));
+    expect((await run()).map((p) => p.tip_cents)).toEqual([950, 0]);
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(await view()).toMatchObject({ paid_by: "card", tip_cents: 950, total_cents: 5680 });
+    expect(await cashout()).toMatchObject({ order_count: 1, card_tips_cents: 950 });
+    await expect(run()).rejects.toThrow("open run");
   });
   it("driver cash-out cannot bypass the adjustment, then pays the confirmed $8 exactly once", async () => {
     const f = await fixture();

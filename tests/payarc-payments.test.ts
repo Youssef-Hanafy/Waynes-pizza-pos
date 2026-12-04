@@ -26,6 +26,26 @@ describe("Payarc processor boundaries", () => {
     expect(init.headers).toMatchObject({ Authorization: "Bearer private", "Idempotency-Key": "stable-key" });
     expect(JSON.parse(init.body)).toEqual({ token_id: "token", amount: 3500, capture: 1, currency: "usd", statement_description: "WAYNES reference" });
   });
+  it("authorizes first and sends the final amount and tip to the original charge at capture", async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json({ data: { id: "hold", status: "authorized", captured: 0, amount: 2912 } }))
+      .mockResolvedValueOnce(Response.json({ success: true }))
+      .mockResolvedValueOnce(Response.json({ data: {
+        id: "hold", status: "submitted_for_settlement", captured: 1, amount_captured: 3862, tip_amount: 950,
+      } }));
+    vi.stubGlobal("fetch", fetcher);
+    const provider = createPayarcProvider({ apiToken: "private", environment: "sandbox" });
+    const hold = await provider.createOnlinePayment({
+      sourceId: "token", amountCents: 2912, idempotencyKey: "start-hold", referenceId: "WAYNES reference", note: "Order", authorizeOnly: true,
+    });
+    expect(hold.status).toBe("authorized");
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toMatchObject({ capture: 0, amount: 2912 });
+    expect(await provider.capturePayment("hold", { amountCents: 3862, tipCents: 950, idempotencyKey: "capture-hold" }))
+      .toMatchObject({ status: "captured", amountCents: 3862, tipAmountCents: 950 });
+    expect(fetcher.mock.calls[1][0]).toBe("https://testapi.payarc.net/v1/charges/hold/capture");
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({ amount: 3862, tip_amount: 950 });
+    expect(fetcher.mock.calls[2][0]).toBe("https://testapi.payarc.net/v1/charges/hold");
+  });
   it("treats timeouts and malformed responses as uncertain and never echoes processor bodies", async () => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("secret")));
     const provider = createPayarcProvider({ apiToken: "private", environment: "production" });

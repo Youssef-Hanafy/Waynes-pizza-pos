@@ -3,7 +3,7 @@ import type { createServiceSupabaseClient } from "@/lib/supabase/server";
 import { PaymentProviderError, type PaymentProvider, type ProviderPayment } from "./provider";
 
 type Service = ReturnType<typeof createServiceSupabaseClient>;
-export type PayarcAttempt = { payment_id: string; amount_cents: number; reference: string; duplicate: boolean; status: string; provider_payment_id?: string | null };
+export type PayarcAttempt = { payment_id: string; amount_cents: number; reference: string; duplicate: boolean; status: string; provider_payment_id?: string | null; authorize_only?: boolean };
 
 export async function settlePayarcPayment(service: Service, connectionId: string, payment: ProviderPayment) {
   if (!payment.providerPaymentId) throw new PaymentProviderError("The charge identity is missing. Review Payarc before paying again.", "PAYMENT_IDENTITY", true);
@@ -28,7 +28,7 @@ export async function executePayarcPayment(service: Service, provider: PaymentPr
     if (originalProviderPaymentId && !provider.createAdditionalPayment) throw new PaymentProviderError("Charging the original card is not available.", "UNSUPPORTED_OPERATION");
     payment = originalProviderPaymentId
       ? await provider.createAdditionalPayment!({ originalProviderPaymentId, amountCents: attempt.amount_cents, idempotencyKey: key, referenceId: attempt.reference })
-      : await provider.createOnlinePayment({ amountCents: attempt.amount_cents, sourceId, idempotencyKey: key, referenceId: attempt.reference, note: "Wayne's payment" });
+      : await provider.createOnlinePayment({ amountCents: attempt.amount_cents, sourceId, idempotencyKey: key, referenceId: attempt.reference, note: "Wayne's payment", authorizeOnly: attempt.authorize_only });
   } catch (error) {
     if (error instanceof PaymentProviderError && !error.retryable) {
       const failed = await service.rpc("wayne_settle_payment", { payload: { payment_id: attempt.payment_id, status: "failed", provider_status: error.code, failure_reason: error.message } });

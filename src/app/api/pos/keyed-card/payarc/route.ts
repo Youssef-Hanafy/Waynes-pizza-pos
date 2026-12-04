@@ -32,7 +32,7 @@ export async function POST(request: Request) {
     }
     const parsed = chargeSchema.safeParse(body);
     if (!parsed.success) return Response.json({ error: "Invalid Payarc payment request." }, { status: 400 });
-    const { data, error } = await service.rpc("wayne_begin_payarc_payment", {
+    const { data, error } = await service.rpc("wayne_begin_payarc_keyed_payment", {
       target_connection_id: connection.id, target_order_id: parsed.data.order_id,
       request_key: parsed.data.idempotency_key, expected_cents: parsed.data.expected_amount_cents,
       split_cents: parsed.data.amount_cents ?? null, actor_id: access.profile_id,
