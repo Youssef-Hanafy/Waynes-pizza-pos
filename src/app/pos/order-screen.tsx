@@ -492,10 +492,32 @@ export function OrderScreen({ canManageDiscount, menu, settings, onOpenPhone, ke
           return <TicketLine cents={cartLineUnitCents(menu, line) * line.quantity} detail={line.open_item ? "Open item" : variant?.name ?? ""} key={line.line_id} modifiers={describeLineModifiers(item, line)} note={line.special_instructions} onEdit={() => { if (line.open_item) setOpenItem(line); else if (item) { setEditingLine(line); setSelectedItem(item); } }} onQuantity={(quantity) => setCart(updateQuantity(cart, line.line_id, quantity))} onRemove={() => { setCart(cart.filter((candidate) => candidate.line_id !== line.line_id)); }} quantity={line.quantity} title={line.open_item ? line.open_item.name : item ? `${isSpecialItem(item) ? "⭐ " : ""}${item.name}` : "Item no longer on the menu"} />;
         })}</ul> : existingLines.length ? null : <p className="m-1.5 rounded-xl bg-wayne-cream p-5 text-center text-wayne-muted">Tap a menu item to add it.</p>}</FitToSpace>
         <div className="shrink-0 border-t border-wayne-border px-3 pb-3 pt-2">
-          {addTo ? <details className="rounded-xl border border-wayne-border px-2 py-1"><summary className="min-h-9 cursor-pointer content-center text-sm font-bold">Note for the kitchen{draft.orderNote ? " •" : ""}</summary><textarea aria-label="Note for the kitchen" className="mb-1 mt-1 w-full rounded-lg border border-wayne-border p-2" maxLength={500} onChange={(e) => update({ orderNote: e.target.value })} rows={2} value={draft.orderNote} /></details> : <details className="rounded-xl border border-wayne-border px-2 py-1"><summary className="min-h-9 cursor-pointer content-center text-sm font-bold">Notes &amp; promo code{draft.orderNote || draft.promoCode ? " •" : ""}</summary><label className="mt-2 grid gap-2 text-sm font-bold">Order notes<textarea className="rounded-lg border border-wayne-border p-2 font-normal" maxLength={1500} onChange={(e) => update({ orderNote: e.target.value })} rows={2} value={draft.orderNote} /></label><div className="mt-2 grid grid-cols-2 gap-2"><label className="text-sm font-bold">Promotion code<input className="mt-1 min-h-11 w-full rounded-lg border px-2 font-normal uppercase" disabled={Boolean(draft.manualType)} onChange={(e) => update({ promoCode: e.target.value })} value={draft.promoCode} /></label><label className="text-sm font-bold">Payment<select className="mt-1 min-h-11 w-full rounded-lg border bg-white px-2 font-normal" onChange={(e) => update({ paymentMethod: e.target.value as "test_manual" | "cash" })} value={draft.paymentMethod}><option value="test_manual">Normal (pay in Payments)</option><option value="cash">Cash (unpaid)</option></select></label></div>{draft.manualType ? <p className="mt-1 text-xs font-bold text-wayne-muted">A discount is on this ticket — remove it to use a promotion code.</p> : null}</details>}
+          {addTo ? <details className="rounded-xl border border-wayne-border px-2 py-1"><summary className="min-h-9 cursor-pointer content-center text-sm font-bold">Note for the kitchen{draft.orderNote ? " •" : ""}</summary><textarea aria-label="Note for the kitchen" className="mb-1 mt-1 w-full rounded-lg border border-wayne-border p-2" maxLength={500} onChange={(e) => update({ orderNote: e.target.value })} rows={2} value={draft.orderNote} /></details> : (
+            <>
+              <details className="rounded-xl border border-wayne-border px-2 py-1">
+                <summary className="min-h-9 cursor-pointer content-center text-sm font-bold">Notes &amp; payment{draft.orderNote ? " •" : ""}</summary>
+                <label className="mt-2 grid gap-2 text-sm font-bold">Order notes<textarea className="rounded-lg border border-wayne-border p-2 font-normal" maxLength={1500} onChange={(e) => update({ orderNote: e.target.value })} rows={2} value={draft.orderNote} /></label>
+                <label className="mt-2 block text-sm font-bold">Payment<select className="mt-1 min-h-11 w-full rounded-lg border bg-white px-2 font-normal" onChange={(e) => update({ paymentMethod: e.target.value as "test_manual" | "cash" })} value={draft.paymentMethod}><option value="test_manual">Normal (pay in Payments)</option><option value="cash">Cash (unpaid)</option></select></label>
+              </details>
+              <label className="mt-2 flex items-center gap-2 text-sm font-bold">
+                Promotion code
+                <input
+                  autoCapitalize="characters"
+                  autoComplete="off"
+                  className="min-h-11 min-w-0 flex-1 rounded-lg border border-wayne-border px-2 font-normal uppercase disabled:bg-wayne-cream"
+                  disabled={Boolean(draft.manualType) || submitting}
+                  maxLength={40}
+                  onChange={(e) => update({ promoCode: e.target.value })}
+                  spellCheck={false}
+                  value={draft.promoCode}
+                />
+              </label>
+              {draft.manualType ? <p className="mt-1 text-xs font-bold text-wayne-muted">Remove the ticket discount to use a promotion code.</p> : null}
+            </>
+          )}
           {discount ? <div className="mt-2 flex items-center gap-2 rounded-xl bg-wayne-red-soft px-2 py-1 text-sm font-bold text-wayne-red"><button className="min-h-9 min-w-0 flex-1 truncate text-left" onClick={() => setDiscountOpen(true)} type="button">Discount · {discount.reason || "Discount"} · {discount.type === "percent" ? `${discount.value}% off` : `$${discount.value} off`}</button><button aria-label="Remove the discount" className="grid size-9 place-items-center rounded-lg text-lg font-black hover:bg-white" onClick={() => update({ manualType: "", manualValue: "", manualReason: "", presetDiscountId: "" })} type="button">✕</button></div> : null}
           <div className="mt-2 flex flex-wrap justify-between gap-x-3 text-sm text-wayne-muted"><span>Subtotal {formatCents(ticketSubtotal)}</span>{previewDiscount || editDiscount ? <span>Discount −{formatCents(previewDiscount + editDiscount)}</span> : null}{deliveryFee + editFee ? <span>Delivery {formatCents(deliveryFee + editFee)}</span> : null}{editing && addTo!.tipCents ? <span>Tip {formatCents(addTo!.tipCents)}</span> : null}<span>Tax {formatCents(tax)}</span></div>
-          <div className="mt-0.5 flex items-baseline justify-between text-2xl font-black"><span>{editing ? "New total" : addTo ? "Adding" : draft.promoCode ? "Est. total*" : "Total"}</span><span>{formatCents(previewTotal)}</span></div>
+          <div className="mt-0.5 flex items-baseline justify-between text-2xl font-black"><span>{editing ? "New total" : addTo ? "Adding" : draft.promoCode.trim() ? "Before promo" : "Total"}</span><span>{formatCents(previewTotal)}</span></div>
           {draft.submitPending ? <p aria-live="polite" className="mt-2 rounded-xl bg-wayne-warn-soft p-2 text-sm font-bold">Not sent yet — waiting for the connection. It sends by itself; pressing the button again is safe.</p> : null}
           {error && !draft.submitPending ? <p aria-live="polite" className="mt-2 rounded-xl bg-wayne-alert-soft p-2 text-sm font-bold text-wayne-alert">{error}</p> : null}
           <Button className="mt-2 min-h-14 w-full text-lg" disabled={submitting || (editing ? !editChanged : !cart.length)} onClick={submitOrder}>{submitLabel}</Button>
@@ -509,7 +531,7 @@ export function OrderScreen({ canManageDiscount, menu, settings, onOpenPhone, ke
 }
 
 function draftHasWork(draft: PosDraft) {
-  return draft.cart.length > 0 || draft.source === "phone" || Boolean(draft.customer || draft.firstName || draft.orderNote) || draftHasTypedAddress(draft);
+  return draft.cart.length > 0 || draft.source === "phone" || Boolean(draft.customer || draft.firstName || draft.orderNote || draft.promoCode.trim()) || draftHasTypedAddress(draft);
 }
 
 

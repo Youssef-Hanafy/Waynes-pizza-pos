@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { ownerId, startTipPostgres } from "./helpers/tip-postgres";
+import { ownerId, startTipPostgres, workspaceId } from "./helpers/tip-postgres";
+import { blankDraft, draftToOrderPayload } from "@/lib/orders/drafts";
+import { checkoutInputSchema } from "@/lib/orders/schemas";
+import { posOrderInputSchema } from "@/lib/pos/schemas";
 import { parsePromotionForm } from "@/lib/promotions/schemas";
 
 let db: Awaited<ReturnType<typeof startTipPostgres>>;
@@ -30,10 +33,11 @@ beforeAll(async () => {
 
 afterAll(async () => { await db?.stop(); });
 
-async function rpc(name: string, args: unknown[], role: "service_role" | "authenticated") {
+async function rpc(name: string, args: unknown[], role: "service_role" | "authenticated", actor = role === "authenticated" ? ownerId : "") {
   const client = await db.connect();
   try {
-    await client.query(`begin; set local role ${role}; select set_config('request.jwt.claim.sub','${ownerId}',true);`);
+    await client.query(`begin; set local role ${role};`);
+    await client.query("select set_config('request.jwt.claim.sub',$1,true)", [actor]);
     const result = await client.query(`select public.${name}(${args.map((_, i) => `$${i + 1}`).join(",")}) result`,
       args.map((arg) => typeof arg === "object" ? JSON.stringify(arg) : arg));
     await client.query("commit");
@@ -53,6 +57,63 @@ function place(items: ReturnType<typeof item>[], online = false, promo = "COMBO"
     email: "bundle@example.invalid", payment_method: "test_manual", promo_code: promo, items,
   }], online ? "service_role" : "authenticated");
 }
+
+it("redeems an unlisted Promotions form code at the register and through online card checkout", async () => {
+  const cashierId = randomUUID();
+  await db.admin.query("insert into auth.users(id,email) values($1,'promotions-cashier@example.invalid')", [cashierId]);
+  await db.admin.query(`update public.profiles set active=true where id=$1`, [cashierId]);
+  await db.admin.query(`update public.workspace_members set status='active'
+    where workspace_id=$1 and auth_user_id=$2`, [workspaceId, cashierId]);
+
+  const promotion = parsePromotionForm({
+    code: "WEMISSYOU10", discount_type: "percent", discount_amount: "10", minimum_order: "30",
+    active: "on", per_customer_limit: "1", total_usage_limit: "",
+  }, "America/New_York");
+  if (!promotion.ok) throw new Error(promotion.error);
+
+  const owner = await db.connect();
+  try {
+    await owner.query("begin; set local role authenticated");
+    await owner.query("select set_config('request.jwt.claim.sub',$1,true)", [ownerId]);
+    const { code, discount_type, discount_value, active, private: unlisted, minimum_order_cents, per_customer_limit } = promotion.row;
+    await owner.query(`insert into public.promotions(code,discount_type,discount_value,active,private,minimum_order_cents,per_customer_limit)
+      values ($1,$2,$3,$4,$5,$6,$7)`, [code, discount_type, discount_value, active, unlisted, minimum_order_cents, per_customer_limit]);
+    await owner.query("commit");
+  } finally {
+    await db.disconnect(owner);
+  }
+
+  const lines = [item(pizza, large), item(extra, null)].map((line) => ({ ...line, special_instructions: "" }));
+  const draft = blankDraft({ promoCode: " wemissyou10 ", cart: lines.map((line) => ({ ...line, line_id: randomUUID() })) });
+  const walkIn = posOrderInputSchema.parse(draftToOrderPayload(draft));
+  await expect(rpc("wayne_create_pos_order", [walkIn], "authenticated", cashierId))
+    .rejects.toThrow(/requires a customer phone number/);
+
+  const customerDraft = { ...draft, customerMode: "identified" as const, firstName: "Counter", lastName: "Customer", phone: "5085550134" };
+  const posPayload = posOrderInputSchema.parse(draftToOrderPayload(customerDraft));
+  const pos = await rpc("wayne_create_pos_order", [posPayload], "authenticated", cashierId);
+
+  await db.admin.query("update public.payment_provider_settings set provider='stripe', online_card_enabled=true");
+  const onlinePayload = checkoutInputSchema.parse({
+    ...posPayload, idempotency_key: randomUUID(), first_name: "Online", last_name: "Customer", phone: "5085550133",
+    sms_opt_in: false, email_opt_in: false, items: lines,
+  });
+  await expect(rpc("wayne_create_card_order", [{ ...onlinePayload, items: lines.slice(0, 1) }], "service_role"))
+    .rejects.toThrow(/Promotion code is invalid or unavailable/);
+  await expect(rpc("wayne_create_card_order", [{ ...onlinePayload, phone: posPayload.phone }], "service_role"))
+    .rejects.toThrow(/already been used the maximum number of times/);
+  const online = await rpc("wayne_create_card_order", [onlinePayload], "service_role");
+  expect(online.total_cents).toBe(pos.total_cents);
+
+  const { rows } = await db.admin.query(`select source, orders.discount_cents, code_snapshot, orders.total_cents, orders.tax_cents
+    from public.orders join public.order_discounts on orders.id=order_discounts.order_id
+    where orders.id in ($1,$2) order by source`, [pos.id, online.id]);
+  expect(rows.map(({ source, discount_cents, code_snapshot }) => ({ source, discount_cents, code_snapshot }))).toEqual([
+    { source: "online", discount_cents: 300, code_snapshot: "WEMISSYOU10" },
+    { source: "pos", discount_cents: 300, code_snapshot: "WEMISSYOU10" },
+  ]);
+  expect(rows[0].total_cents).toBe(2700 + rows[0].tax_cents);
+});
 
 it("applies one exact bundle on POS and online and keeps extra quantities and items at full price", async () => {
   for (const online of [false, true]) {

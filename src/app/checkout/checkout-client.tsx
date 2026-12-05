@@ -91,7 +91,7 @@ export function CheckoutClient({
     const savedDetails = readOrderDetails(window.localStorage.getItem(ORDER_DETAILS_STORAGE_KEY));
     let savedPromo = "";
     try {
-      savedPromo = (window.localStorage.getItem(SAVED_PROMO_STORAGE_KEY) ?? "").slice(0, 60);
+      savedPromo = (window.localStorage.getItem(SAVED_PROMO_STORAGE_KEY) ?? "").trim().slice(0, 40);
     } catch {
       savedPromo = "";
     }
@@ -119,6 +119,7 @@ export function CheckoutClient({
     (subtotal * settings.tax_rate_basis_points) / 10_000,
   );
   const total = subtotal + deliveryFee + tax + tipCents;
+  const hasPromoCode = Boolean(promoCode.trim());
   const minimum =
     fulfillment === "delivery"
       ? settings.delivery_minimum_cents
@@ -140,7 +141,7 @@ export function CheckoutClient({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (cartHasUnavailableItems) return;
+    if (pending || cartHasUnavailableItems) return;
     setError("");
     setPending(true);
     const form = new FormData(event.currentTarget);
@@ -158,7 +159,7 @@ export function CheckoutClient({
       sms_opt_in: form.get("sms_opt_in") === "on",
       email_opt_in: form.get("email_opt_in") === "on",
       tip_cents: tipCents,
-      promo_code: String(form.get("promo_code") ?? ""),
+      promo_code: promoCode.trim(),
       special_instructions: String(form.get("special_instructions") ?? ""),
       address: {
         address1: String(form.get("address1") ?? ""),
@@ -239,11 +240,13 @@ export function CheckoutClient({
             return;
           }
           window.localStorage.removeItem(CART_STORAGE_KEY);
+          window.localStorage.removeItem(SAVED_PROMO_STORAGE_KEY);
           window.sessionStorage.removeItem("wayne-order-idempotency-v1");
           router.push(`/order/${settled.data.id}?token=${settled.data.public_access_token}`);
           return;
         }
         window.localStorage.removeItem(CART_STORAGE_KEY);
+        window.localStorage.removeItem(SAVED_PROMO_STORAGE_KEY);
         window.sessionStorage.removeItem("wayne-order-idempotency-v1");
         router.push(`/order/${intent.data.id}?token=${intent.data.public_access_token}`);
         return;
@@ -518,21 +521,23 @@ export function CheckoutClient({
           <TotalRow label="Estimated delivery fee" value={deliveryFee} />
           <TotalRow label="Estimated tax" value={tax} />
           <TotalRow label="Tip" value={tipCents} />
-          <TotalRow emphasis label="Estimated total" value={total} />
+          <TotalRow emphasis label={hasPromoCode ? "Estimated total before promo" : "Estimated total"} value={total} />
         </div>
         <label className="mt-5 grid gap-2 text-sm font-semibold">
-          Promo code
+          Promotion code (optional)
           <input
-            className="min-h-11 rounded-lg border px-3"
+            autoCapitalize="characters"
+            autoComplete="off"
+            className="min-h-11 rounded-lg border border-wayne-border px-3 uppercase"
+            disabled={pending}
+            maxLength={40}
             name="promo_code"
             onChange={(event) => setPromoCode(event.target.value)}
+            spellCheck={false}
             value={promoCode}
           />
         </label>
-        <p className="mt-2 text-xs text-wayne-muted">
-          Discount eligibility and all totals are verified by the database when
-          placed.
-        </p>
+        {hasPromoCode ? <p className="mt-2 text-sm text-wayne-muted">Eligible discounts are applied before payment.</p> : null}
         {settings.tips_enabled ? (
           <div className="mt-5">
             <strong className="text-sm">Tip</strong>
@@ -594,7 +599,7 @@ export function CheckoutClient({
               ? "Charging once…"
               : "Placing once…"
             : paymentConfig
-              ? `Pay ${formatCents(total)} and place order`
+              ? hasPromoCode ? "Pay and place order" : `Pay ${formatCents(total)} and place order`
               : "Place test order"}
         </Button>
         <Button asChild className="mt-3 w-full" variant="secondary">
