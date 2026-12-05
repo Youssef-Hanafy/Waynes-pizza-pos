@@ -15,7 +15,7 @@ export async function RewardsSection() {
           <em>We’ll bring the perks.</em>
         </h2>
         <p>
-          Join today and your first order comes with a free small side.
+          Join today for a welcome discount on your next order.
           After that it’s member-only deals texted straight to you — no app, no
           points to chase. Free to join, easy to love.
         </p>

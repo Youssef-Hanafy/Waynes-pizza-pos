@@ -31,7 +31,13 @@ export default async function AutomationsPage({ searchParams }: { searchParams: 
       <Flash error={first(query.error)} saved={first(query.saved)} />
       {legacy ? (
         <Card className="mt-5 border-wayne-warn/40 bg-wayne-warn-soft p-5">
-          <strong>This business&apos;s texts still go out from the Hanafy CRM.</strong> Automations marked &quot;Runs in the Hanafy CRM&quot; are shown here for reference. New texting automations can be built here and switched on once Hanafy moves texting to the platform.
+          <strong>This business’s texts go through the Hanafy CRM.</strong>
+          {slug === "waynes-pizza" && (
+            <div className="mt-3 flex flex-wrap gap-4 text-sm font-semibold">
+              <Link href="/admin/promotions" className="underline">Set up a promotion text</Link>
+              <a href="https://hanafymedia.com/admin/crm?view=live&workspace=waynes-pizza" className="underline">See live CRM activity</a>
+            </div>
+          )}
         </Card>
       ) : null}
 

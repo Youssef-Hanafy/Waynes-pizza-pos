@@ -16,7 +16,7 @@ const perks = [
 
 type Reward = {
   code: string;
-  expires_at: string;
+  expires_at: string | null;
   discount_cents: number;
   minimum_order_cents: number;
 };
@@ -134,7 +134,7 @@ export function RewardsSignup({
           Drop your number and we’ll text you the deals we save for regulars.
         </p>
         <p className={styles.offerRibbon}>
-          <span>JOIN TODAY</span> Free small side on your first order
+          <span>JOIN TODAY</span> Get a welcome discount
         </p>
         <ul className={styles.perks}>
           {perks.map((perk) => (
@@ -156,14 +156,14 @@ export function RewardsSignup({
             <>
               <p>
                 {membership === "already_member"
-                  ? "Your rewards are ready — we did not create another membership or send a duplicate welcome text."
-                  : "Here’s your welcome offer — we’re texting it to you as well, so it’s there when you’re hungry."}
+                  ? "Here’s the shared welcome offer for text club members."
+                  : "Here’s your welcome offer. We’ll text you the same code."}
               </p>
               <div className={styles.rewardCode}>
-                <small>YOUR CODE</small>
+                <small>WELCOME CODE</small>
                 <strong>{reward.code}</strong>
                 <span>
-                  {money(reward.discount_cents)} off — a free small side — on
+                  {money(reward.discount_cents)} off
                   orders of {money(reward.minimum_order_cents)} or more.
                   {reward.expires_at
                     ? ` Good through ${new Date(reward.expires_at).toLocaleDateString("en-US", { month: "long", day: "numeric" })}.`

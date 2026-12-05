@@ -112,8 +112,7 @@ export function MemberOffers() {
         <div className="member-offers-join" role="status">
           <strong>This number isn’t in {brand.rewardsName} yet.</strong>
           <p>
-            Members get offers texted to them and a free small side on their
-            first order. It’s free, and it takes a few seconds.
+            Members get offers by text and a welcome discount. It’s free, and it takes a few seconds.
           </p>
           <RewardsButton className="order-button">Join {brand.rewardsName} →</RewardsButton>
         </div>

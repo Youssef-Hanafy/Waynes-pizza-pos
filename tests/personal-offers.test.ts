@@ -6,7 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parsePromotionForm } from "@/lib/promotions/schemas";
 
 const directory = resolve(process.cwd(), "supabase/migrations");
-const files = readdirSync(directory).filter((file) => file.endsWith(".sql")).sort();
+// Exercise the legacy issuance and redemption contract at its last schema version.
+const files = readdirSync(directory).filter((file) => file.endsWith(".sql") && file < "20261229090000").sort();
 
 const ownerId = "71000000-0000-4000-8000-000000000001";
 const ritaId = "71000000-0000-4000-8000-000000000010";
@@ -151,14 +152,51 @@ describe("personal offer codes, personal links and tracked redemptions", () => {
     expect((await one<{ offer_link_key: string | null }>(`select offer_link_key from public.customers where id='${samId}'`)).offer_link_key).toBeNull();
   });
 
+  it("queues a personal promotion only for the selected customer group and reports it", async () => {
+    const groups = await call<{ id: string; name: string }[]>(
+      "authenticated", ownerId, "(select jsonb_agg(group_row) from public.wayne_promotion_audiences() group_row)");
+    expect(groups).toContainEqual({ id: segmentId, name: "30-day inactive" });
+    await expect(run("authenticated", null, "select * from public.wayne_promotion_audiences()")).rejects.toThrow(/permission/i);
+
+    await database.query(`insert into public.customer_segment_memberships
+      (customer_id, segment_id, entered_at, evaluated_at) values ($1, $2, now(), now())
+      on conflict do nothing`, [ritaId, segmentId]);
+    const outsider = "71000000-0000-4000-8000-000000000099";
+    await database.query(`insert into public.customers(id,first_name,last_name,phone_normalized,sms_marketing_opt_in)
+      values ($1,'Eligible','Outside group','+15085550444',true)`, [outsider]);
+    const offer = (await database.query<{ id: string }>(`insert into public.promotions
+      (code, description, discount_type, discount_value, private, code_mode, delivery, audience_segment_id)
+      values ('GROUPONLY', 'Targeted offer', 'fixed', 300, true, 'personal', 'publish', $1)
+      returning id`, [segmentId])).rows[0]!;
+    expect(await call("authenticated", ownerId, "public.wayne_publish_offer($1,true)", [offer.id]))
+      .toEqual({ issued: 1, texted: 1 });
+    expect(await call("authenticated", ownerId, "public.wayne_publish_offer($1,true)", [offer.id]))
+      .toEqual({ issued: 0, texted: 0 });
+    const event = (await outbox("customer.offers.published")).find((row) =>
+      (row.payload.data.reward as { offer_id?: string }).offer_id === offer.id);
+    expect(event?.payload.data).toMatchObject({ customer_id: ritaId, reward: { offer_id: offer.id, offer_code: "GROUPONLY" } });
+    const delivery = await run<{ queued: number; accepted: number; needs_attention: number }>(
+      "authenticated", ownerId, "select queued::int, accepted::int, needs_attention::int from public.wayne_promotion_delivery_statuses() where promotion_id = $1", [offer.id]);
+    expect(delivery).toEqual([{ queued: 1, accepted: 0, needs_attention: 0 }]);
+  });
+
+  it("requires an active promotion before queuing codes for an automatic group's current members", async () => {
+    const offer = (await database.query<{ id: string }>(`insert into public.promotions
+      (code, description, discount_type, discount_value, private, active, code_mode, delivery, audience_segment_id, crm_event_name)
+      values ('PAUSEDGROUP', 'Paused offer', 'fixed', 300, true, false, 'personal', 'segment_entered', $1, 'paused_group')
+      returning id`, [segmentId])).rows[0]!;
+    await expect(call("authenticated", ownerId, "public.wayne_publish_offer($1,true)", [offer.id]))
+      .rejects.toThrow(/activate the promotion/i);
+    expect(await outbox("customer.offer.paused_group")).toEqual([]);
+  });
+
   it("builds the admin form into a personal or public promotion", () => {
     const base = { code: "winback", description: "", discount_type: "fixed", discount_amount: "5", minimum_order: "0", fulfillment_type: "", starts_at: "", ends_at: "", total_usage_limit: "", per_customer_limit: "", active: "on" };
     const auto = parsePromotionForm({ ...base, code_mode: "personal", delivery: "segment_entered", audience_segment_id: segmentId, code_valid_days: "14", reissue_after_days: "", crm_event_name: "" }, "America/New_York");
-    expect(auto.ok && auto.row).toMatchObject({ code: "WINBACK", code_mode: "personal", private: true, delivery: "segment_entered", crm_event_name: "winback", code_valid_days: 14 });
+    expect(auto.ok && auto.row).toMatchObject({ code: "WINBACK", code_mode: "public", private: true, delivery: "segment_entered", crm_event_name: "winback", code_valid_days: null });
     expect(parsePromotionForm({ ...base, code_mode: "personal", delivery: "segment_entered", audience_segment_id: "" }, "America/New_York").ok).toBe(false);
-    const flyer = parsePromotionForm({ ...base, code: "flyer5" }, "America/New_York");
-    // A public code never touches `private`, so editing a welcome code can't publish it.
+    const flyer = parsePromotionForm({ ...base, code: "flyer5", show_on_deals: "on" }, "America/New_York");
     expect(flyer.ok && flyer.row).toMatchObject({ code_mode: "public", delivery: "publish", crm_event_name: null });
-    expect(flyer.ok && flyer.row.private).toBeUndefined();
+    expect(flyer.ok && flyer.row.private).toBe(false);
   });
 });

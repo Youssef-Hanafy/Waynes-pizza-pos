@@ -14,12 +14,12 @@ import { SAVED_PROMO_STORAGE_KEY, memberOfferLinkPath, type MemberOffer } from "
  */
 
 const headline = (offer: MemberOffer) =>
-  offer.discount_type === "percent"
+  offer.bundle ? `$${(offer.discount_value / 100).toFixed(2)} bundle` : offer.discount_type === "percent"
     ? `${offer.discount_value / 100}% off`
     : `$${(offer.discount_value / 100).toFixed(2).replace(/\.00$/, "")} off`;
 
 function condition(offer: MemberOffer) {
-  const parts: string[] = [];
+  const parts: string[] = offer.bundle_summary ? [offer.bundle_summary] : [];
   if (offer.minimum_order_cents > 0) parts.push(`on orders over $${(offer.minimum_order_cents / 100).toFixed(2)}`);
   if (offer.fulfillment_type) parts.push(`${offer.fulfillment_type} only`);
   if (offer.ends_at)

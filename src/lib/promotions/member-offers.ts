@@ -11,6 +11,8 @@ export const memberOfferSchema = z.object({
   description: z.string(),
   discount_type: z.enum(["fixed", "percent"]),
   discount_value: z.number().int(),
+  bundle: z.boolean().optional(),
+  bundle_summary: z.string().nullish(),
   minimum_order_cents: z.number().int(),
   fulfillment_type: z.enum(["pickup", "delivery"]).nullable(),
   ends_at: z.string().nullable(),
