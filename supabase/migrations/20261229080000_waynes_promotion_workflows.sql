@@ -1,5 +1,17 @@
 -- Wayne's POS owns promotion audiences and coupon issuance. The signed outbox
 -- hands only eligible recipients and their issued codes to the CRM.
+-- Earlier deployments may have the offer functions without this outbox ledger.
+create table if not exists public.promotion_deliveries (
+  promotion_id uuid not null references public.promotions(id) on delete cascade,
+  customer_id uuid not null references public.customers(id) on delete cascade,
+  channel text not null default 'sms' check (channel = 'sms'),
+  event_id uuid,
+  created_at timestamptz not null default now(),
+  primary key (promotion_id, customer_id, channel)
+);
+alter table public.promotion_deliveries enable row level security;
+revoke all on public.promotion_deliveries from public, anon, authenticated;
+
 create or replace function public.wayne_promotion_audiences()
 returns table (id uuid, name text)
 language plpgsql stable security definer set search_path = '' as $$
