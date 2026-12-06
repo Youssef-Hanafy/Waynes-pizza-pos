@@ -48,6 +48,7 @@ export async function POST(request: Request) {
     return Response.json({ error: "The PAX payment could not be checked. Check its status before charging again." }, { status: 503 });
   }
   if (parsed.data.action === "resume") return Response.json({ state: "none" });
+  if (parsed.data.action === "release") return Response.json({ error: "Releasing is only for the linked PAX reader." }, { status: 400 });
 
   const resolved = await resolvePaymentProvider("terminal", access?.workspace_id ? { workspaceId: access.workspace_id, locationId: access.location_id ?? null } : undefined);
   if (!resolved.ok) return Response.json({ error: resolved.reason }, { status: 503 });

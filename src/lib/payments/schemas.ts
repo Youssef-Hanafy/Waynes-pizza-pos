@@ -137,7 +137,7 @@ export const terminalActionSchema = z.object({
   order_id: z.uuid(),
   terminal_id: z.uuid(),
   idempotency_key: z.string().min(16).max(160),
-  action: z.enum(["start", "status", "cancel", "resume"]),
+  action: z.enum(["start", "status", "cancel", "resume", "release"]),
 });
 
 export const refundRequestSchema = z.object({

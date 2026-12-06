@@ -33,6 +33,12 @@ const readerPaymentSchema = z.object({
   retry_reader: z.boolean().optional(),
 });
 
+const readerHoldSchema = z.object({
+  payment_id: z.uuid(), order_id: z.uuid(), daily_number: z.number().int().nullable(),
+  amount_cents: z.number().int().positive(), can_release: z.boolean(),
+});
+type ReaderHold = z.infer<typeof readerHoldSchema>;
+
 function useTerminals() {
   const [terminals, setTerminals] = useState<Terminal[] | null>(null);
   useEffect(() => {
@@ -443,6 +449,10 @@ function CardTender({ onLock, amountCents, order, terminals, busy, setBusy, onEr
   const [cancelling, setCancelling] = useState(false);
   const [cancelRequested, setCancelRequested] = useState(false);
   const [reconciling, setReconciling] = useState(false);
+  /** An earlier reader payment Payarc never settled, holding the reader. */
+  const [readerHold, setReaderHold] = useState<ReaderHold | null>(null);
+  const [confirmRelease, setConfirmRelease] = useState(false);
+  const [releasing, setReleasing] = useState(false);
   const [last4, setLast4] = useState("");
   const [approval, setApproval] = useState("");
   const alive = useRef(true);
@@ -460,6 +470,7 @@ function CardTender({ onLock, amountCents, order, terminals, busy, setBusy, onEr
     inFlight.current = true;
     manualCancel.current = false;
     setCancelRequested(false);
+    setReaderHold(null); setConfirmRelease(false);
     const finish = beginCriticalWork("card reader payment");
     onLock?.(true); setCharging(true); setBusy(true); onError("");
     setNote(attemptId.current ? "Checking the previous reader payment…" : "Sending the total to the reader…");
@@ -474,11 +485,13 @@ function CardTender({ onLock, amountCents, order, terminals, busy, setBusy, onEr
         const response = await callReader(action);
         if (!alive.current) return;
         if (!response.ok) {
-          const body = await response.json().catch(() => null) as { error?: string; retryable_start?: boolean } | null;
+          const body = await response.json().catch(() => null) as { error?: string; retryable_start?: boolean; reader_hold?: unknown } | null;
           if (body?.retryable_start) {
             awaitingOutcome = false;
             setReconciling(false); setChecking(false); onLock?.(false);
           }
+          const hold = readerHoldSchema.safeParse(body?.reader_hold);
+          if (pax && hold.success) setReaderHold(hold.data);
           throw new Error(body?.error ?? "The card reader could not be reached.");
         }
         const body = readerPaymentSchema.parse(await response.json());
@@ -572,6 +585,33 @@ function CardTender({ onLock, amountCents, order, terminals, busy, setBusy, onEr
     }
   }
 
+  /** Free the reader from an attempt Payarc never settled (checked with Payarc on the server first). */
+  async function releaseReader() {
+    if (!readerHold || releasing) return;
+    if (!confirmRelease) { setConfirmRelease(true); return; }
+    setReleasing(true); onError("");
+    try {
+      const response = await fetch("/api/pos/terminal", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "release", order_id: order.id, terminal_id: terminalId, idempotency_key: `pos-reader-release-${readerHold.payment_id}`, payment_id: readerHold.payment_id }),
+        signal: AbortSignal.timeout(28_000),
+      });
+      if (!response.ok) throw new Error(await readError(response, "The reader could not be freed."));
+      const body = readerPaymentSchema.parse(await response.json());
+      if (body.state === "captured") throw new Error(`Payarc shows order ${readerHold.daily_number ? `#${readerHold.daily_number}` : "that order"} was approved after all — it is now marked paid. Do not charge it again.`);
+      if (body.state === "pending") throw new Error("Payarc is still checking that payment. Try again in a moment.");
+      if (!alive.current) return;
+      setReaderHold(null); setConfirmRelease(false);
+      // The reader is free: send this order's total now.
+      if (readerHold.order_id === order.id) { attemptId.current = undefined; requestKey.current = `pos-terminal-${order.id}-${uuid()}`; }
+      void sendToReader();
+    } catch (cause) {
+      if (alive.current) { setConfirmRelease(false); onError(cause instanceof Error ? cause.message : "The reader could not be freed."); }
+    } finally {
+      if (alive.current) setReleasing(false);
+    }
+  }
+
   /** A standalone reader (not linked yet): the total was keyed in and approved. */
   async function recordApproved() {
     setBusy(true); onError("");
@@ -610,6 +650,13 @@ function CardTender({ onLock, amountCents, order, terminals, busy, setBusy, onEr
       {terminals.length > 1 ? <label className="mt-2 grid gap-1 text-sm font-bold">Reader<select className="min-h-11 rounded-lg border border-wayne-border bg-white px-3" onChange={(event) => setTerminalId(event.target.value)} value={terminalId}>{terminals.map((terminal) => <option key={terminal.id} value={terminal.id}>{terminal.label}</option>)}</select></label> : null}
       {charging ? <div className="mt-3 flex flex-wrap items-center gap-3"><p aria-live="polite" className="text-lg font-bold">{cancelling ? "Sending cancellation to the reader…" : note}</p><Button disabled={cancelling || cancelRequested} onClick={() => { void cancelOnReader(); }} variant="secondary">{cancelling || cancelRequested ? "Cancelling…" : "Cancel on reader"}</Button></div>
         : <Button className="mt-3 w-full text-xl" disabled={busy || cancelling} onClick={() => { void sendToReader(); }} size="lg">{checking && pax ? "Check reader payment" : `Charge ${formatCents(order.total_cents)} on the reader`}</Button>}
+      {readerHold && !charging ? <div className="mt-3 rounded-xl bg-wayne-warn-soft p-3">
+        <p className="font-bold">Card reader is busy with {readerHold.order_id === order.id ? "an earlier attempt on this order" : readerHold.daily_number ? `order #${readerHold.daily_number}` : "another order"} ({formatCents(readerHold.amount_cents)}).</p>
+        {readerHold.can_release ? <>
+          <p className="mt-1 text-sm">{confirmRelease ? "Only if the PAX did NOT approve that card. Tap again to free the reader." : "Check the PAX screen. If that card was not approved, free the reader."}</p>
+          <Button className="mt-2 w-full" disabled={releasing || busy} onClick={() => { void releaseReader(); }} variant={confirmRelease ? "primary" : "secondary"}>{releasing ? "Checking with Payarc…" : confirmRelease ? "Yes — not charged, free the reader" : "Not charged — free the reader"}</Button>
+        </> : <p className="mt-1 text-sm">It was just sent. Wait a few seconds, then tap Charge again.</p>}
+      </div> : null}
       {reconciling && onDeferred ? <Button className="mt-2" onClick={() => {
         showOnCustomerScreen({ phase: "idle" });
         onDeferred();

@@ -18,6 +18,8 @@ type TerminalRequest = z.infer<typeof terminalActionSchema>;
 const attemptFields = "id,terminal_checkout_id,status,amount_cents,created_at,failure_reason,provider_status,metadata";
 const readerWindowMs = 30_000;
 const reconciliationMessage = "No approval after 30 seconds. Checking the payment with Payarc.";
+/** How long a reader attempt must be open before staff may free the reader by hand. */
+export const readerReleaseAfterMs = 90_000;
 
 function expired(attempt: PayarcConnectAttempt) {
   return Date.now() - Date.parse(attempt.metadata.payarc_connect_dispatched_at ?? attempt.created_at ?? "") >= readerWindowMs;
@@ -108,8 +110,16 @@ async function checkReaderPayment(service: Service, config: PayarcConnectConfig,
 
   // An apparent approval with a mismatched amount or reference needs review.
   // Cancellation is only a request; the ledger stays pending until Payarc confirms.
-  const reported = body as { status?: unknown; amount?: { approved?: unknown } } | null;
+  const reported = body as { status?: unknown; amount?: { approved?: unknown; total?: unknown }; chargeId?: unknown; error?: { code?: unknown } | null } | null;
   const status = typeof reported?.status === "string" ? reported.status.trim().toUpperCase() : "";
+  // Record what Payarc actually said (no card data) so an unknown result can be mapped later.
+  logger.warn("payarc_connect.unresolved_result", {
+    payment_id: attempt.id, found: Boolean(body), status: status.slice(0, 60) || null,
+    approved: typeof reported?.amount?.approved === "number" ? reported.amount.approved : null,
+    total: typeof reported?.amount?.total === "number" ? reported.amount.total : null,
+    has_charge: Boolean(reported?.chargeId), error_code: typeof reported?.error?.code === "string" ? reported.error.code.slice(0, 60) : null,
+    manual_cancel: Boolean(attempt.metadata.payarc_connect_manual_cancel_at),
+  });
   if (["APPROVED", "SUCCESS"].includes(status) || Number(reported?.amount?.approved) > 0) {
     return { state: "pending" as const, reason: "Payarc reported a possible approval. Check this payment before retrying." };
   }
@@ -142,11 +152,119 @@ async function checkAfterReaderDeadline(service: Service, config: PayarcConnectC
   }
 }
 
+function openedAt(attempt: PayarcConnectAttempt) {
+  return Date.parse(attempt.metadata.payarc_connect_dispatched_at ?? attempt.created_at ?? "") || Date.now();
+}
+
+type ReaderHold = { attempt: PayarcConnectAttempt; orderId: string; dailyNumber: number | null };
+
+/** Reader payments still open on this reader, oldest first. */
+async function readerHolds(service: Service, workspaceId: string, config: PayarcConnectConfig, readerId: string): Promise<ReaderHold[]> {
+  const { data, error } = await service.from("payments").select(`${attemptFields},order_id`)
+    .eq("workspace_id", workspaceId).eq("location_id", config.locationId).eq("terminal_id", readerId)
+    .eq("provider", "payarc").eq("status", "pending").eq("metadata->>entry", "payarc_connect")
+    .order("created_at", { ascending: true }).limit(5);
+  if (error || !data?.length) return [];
+  const orderIds = [...new Set(data.map((row) => row.order_id as string))];
+  const { data: orders } = await service.from("orders").select("id,daily_number").in("id", orderIds);
+  const numbers = new Map((orders ?? []).map((row) => [row.id as string, (row.daily_number as number | null) ?? null]));
+  return data.map((row) => ({ attempt: payarcConnectAttemptSchema.parse(row), orderId: row.order_id as string, dailyNumber: numbers.get(row.order_id as string) ?? null }));
+}
+
+/**
+ * A reader payment left open (the cashier pressed Cancel or "Continue with other
+ * orders" before Payarc answered) blocks every later reader sale. Ask Payarc
+ * for its result before refusing the next customer.
+ */
+async function settleReaderHolds(service: Service, config: PayarcConnectConfig, token: string | null, holds: ReaderHold[]) {
+  let settled = 0;
+  for (const { attempt } of holds) {
+    if (!token || !attempt.terminal_checkout_id || attempt.metadata.environment !== config.environment ||
+        attempt.metadata.payarc_connect_serial !== config.serial) continue;
+    try {
+      const result = await checkReaderPayment(service, config, token, attempt, attempt.terminal_checkout_id);
+      if (result.state !== "pending") settled += 1;
+    } catch {
+      logger.warn("payarc_connect.hold_check_failed", { payment_id: attempt.id });
+    }
+  }
+  return settled;
+}
+
+function readerBusyResponse(hold: ReaderHold, requestedOrderId: string) {
+  const label = hold.dailyNumber ? `order #${hold.dailyNumber}` : "another order";
+  const sameOrder = hold.orderId === requestedOrderId;
+  const canRelease = Date.now() - openedAt(hold.attempt) >= readerReleaseAfterMs;
+  const amount = `$${(hold.attempt.amount_cents / 100).toFixed(2)}`;
+  return Response.json({
+    error: sameOrder
+      ? `A ${amount} reader payment is still open on this order. ${canRelease ? "If the PAX did not approve it, free the reader and charge again." : "Wait a moment, then try again."}`
+      : `The card reader is still busy with ${label} (${amount}). ${canRelease ? "If the PAX did not approve it, free the reader." : "Wait a moment, then try again."}`,
+    retryable_start: true,
+    reader_hold: {
+      payment_id: hold.attempt.id, order_id: hold.orderId, daily_number: hold.dailyNumber,
+      amount_cents: hold.attempt.amount_cents, can_release: canRelease,
+    },
+  }, { status: 409 });
+}
+
+/**
+ * Free a reader stuck on an attempt Payarc never settled. Only after a final
+ * Payarc lookup shows no approval; the reader is told to cancel first so a
+ * late tap cannot be approved.
+ */
+async function releaseReaderHold(service: Service, access: CurrentAccess, config: PayarcConnectConfig, readerId: string, paymentId: string) {
+  const { data, error } = await service.from("payments").select(`${attemptFields},order_id`)
+    .eq("id", paymentId).eq("workspace_id", access.workspace_id!).eq("location_id", config.locationId)
+    .eq("terminal_id", readerId).eq("provider", "payarc").eq("metadata->>entry", "payarc_connect").maybeSingle();
+  if (error) return Response.json({ error: "The reader payment could not be loaded." }, { status: 503 });
+  if (!data) return Response.json({ error: "No matching reader payment was found." }, { status: 404 });
+  const attempt = payarcConnectAttemptSchema.parse(data);
+  if (attempt.status !== "pending") return stateResponse(attempt);
+  if (Date.now() - openedAt(attempt) < readerReleaseAfterMs) {
+    return Response.json({ error: "That payment was just sent. Give the reader a moment, then try again." }, { status: 409 });
+  }
+
+  const token = await payarcConnectAccessToken(config).catch(() => null);
+  const traceId = attempt.terminal_checkout_id;
+  if (token && traceId) {
+    const body = await readPayarcConnectSale(config, token, traceId).catch(() => null);
+    if (payarcConnectOutcome(body, attempt)) {
+      // Payarc has a final answer after all: record that instead of releasing.
+      const state = await applyPayarcConnectOutcome(service, attempt, body);
+      return stateResponse(attempt, state);
+    }
+    const reported = body as { status?: unknown; amount?: { approved?: unknown } } | null;
+    const status = typeof reported?.status === "string" ? reported.status.trim().toUpperCase() : "";
+    if (["APPROVED", "SUCCESS"].includes(status) || Number(reported?.amount?.approved) > 0) {
+      logger.warn("payarc_connect.release_refused_possible_approval", { payment_id: attempt.id, status: status.slice(0, 60) });
+      return Response.json({ error: "Payarc shows this card may have been approved. Do not charge again — check the Payarc portal first." }, { status: 409 });
+    }
+    // Make sure the reader is not still waiting for a card.
+    await cancelPayarcConnectSale(config, token, traceId, config.serial).catch(() => false);
+  }
+
+  const state = await saveState(service, attempt.id, {
+    status: "voided", provider_status: "RELEASED_BY_STAFF",
+    failure_reason: `Reader freed by ${access.display_name} — not approved on the reader.`,
+  });
+  await service.from("order_events").insert({
+    workspace_id: access.workspace_id, order_id: data.order_id, event_type: "payment.reader_released",
+    actor_user_id: access.profile_id, metadata: { payment_id: attempt.id, amount_cents: attempt.amount_cents, payarc_checked: Boolean(token && traceId) },
+  });
+  logger.warn("payarc_connect.reader_released", { payment_id: attempt.id, payarc_checked: Boolean(token && traceId) });
+  return stateResponse(attempt, state);
+}
+
 export async function handlePayarcConnectPayment(access: CurrentAccess, request: TerminalRequest, setup: NonNullable<Awaited<ReturnType<typeof getPayarcConnectReader>>>, startedAt = performance.now(), defer?: (task: () => Promise<void>) => void) {
   if (!setup.ready) return Response.json({ error: "The PAX reader setup is incomplete." }, { status: 503 });
   const { config, reader } = setup;
   if (request.terminal_id !== reader.id) return Response.json({ error: "That reader is unavailable at this counter." }, { status: 404 });
   const service = createServiceSupabaseClient();
+  if (request.action === "release") {
+    if (!request.payment_id) return Response.json({ error: "Choose the reader payment to release." }, { status: 400 });
+    return releaseReaderHold(service, access, config, reader.id, request.payment_id);
+  }
   if (request.action === "start") {
     if (!request.expected_amount_cents) return Response.json({ error: "Review the total before sending it to the reader." }, { status: 400 });
     const connection = setup.connection;
@@ -159,11 +277,23 @@ export async function handlePayarcConnectPayment(access: CurrentAccess, request:
     const tokenResult = payarcConnectAccessToken(config)
       .catch(() => null)
       .then((token) => ({ token, loginMs: Math.round(performance.now() - tokenStartedAt) }));
-    const { data, error } = await service.rpc("wayne_begin_payarc_connect_payment", {
+    const reserve = () => service.rpc("wayne_begin_payarc_connect_payment", {
       target_connection_id: connection.id, target_order_id: request.order_id, target_terminal_id: reader.id,
       target_location_id: config.locationId, terminal_serial: config.serial, request_key: request.idempotency_key,
       expected_cents: request.expected_amount_cents, split_cents: request.amount_cents ?? null, actor_id: access.profile_id,
     });
+    let { data, error } = await reserve();
+    if (error || !data) {
+      // The reader may still be held by an earlier attempt nobody finished.
+      const holds = await readerHolds(service, access.workspace_id!, config, reader.id);
+      if (holds.length) {
+        if (await settleReaderHolds(service, config, (await tokenResult).token, holds)) ({ data, error } = await reserve());
+        if (error || !data) {
+          const remaining = await readerHolds(service, access.workspace_id!, config, reader.id);
+          if (remaining[0]) return readerBusyResponse(remaining[0], request.order_id);
+        }
+      }
+    }
     if (error || !data) return Response.json({ error: error ? paymentErrorMessage(error) : "The reader payment could not be opened.", retryable_start: true }, { status: 409 });
     const attempt = payarcConnectAttemptSchema.parse(data);
     if (data.duplicate) return stateResponse(attempt);
