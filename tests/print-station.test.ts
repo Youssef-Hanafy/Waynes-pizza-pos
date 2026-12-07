@@ -176,6 +176,58 @@ describe("Phase 7 — store printers and the print station", () => {
     expect((await receiptJobs(order)).map((job) => job.job_type)).toEqual(["receipt_request"]);
   });
 
+  it("prints a revised delivery receipt after POS item changes, even when a prior copy is in flight", async () => {
+    const order = await onlineOrder("placed", "phone", "delivery");
+    const add = async (key: string) => call<{ total_cents: number; duplicate: boolean }>("authenticated", cashierId,
+      "public.wayne_pos_add_items($1, $2)", [order, JSON.stringify({
+        idempotency_key: key, items: [{ menu_item_id: itemId, quantity: 1, modifiers: [] }],
+      })]);
+    const first = await add("delivery-receipt-add-01");
+    expect(await receiptJobs(order)).toEqual([expect.objectContaining({ job_type: "delivery_receipt", status: "pending" })]);
+    await database.query("update public.print_jobs set status = 'printed', printed_at = now() where order_id = $1 and destination = 'receipt'", [order]);
+
+    const second = await add("delivery-receipt-add-02");
+    expect(second.total_cents).toBeGreaterThan(first.total_cents);
+    const [firstUpdate] = (await receiptJobs(order)).filter(job => job.job_type === "delivery_receipt_update");
+    expect(firstUpdate).toMatchObject({ status: "pending" });
+    expect(await add("delivery-receipt-add-02")).toMatchObject({ duplicate: true, total_cents: second.total_cents });
+    expect((await receiptJobs(order)).filter(job => job.job_type === "delivery_receipt_update")).toHaveLength(1);
+
+    await database.query("update public.print_jobs set created_at = now() - interval '59 minutes' where id = $1", [firstUpdate!.id]);
+    expect(await claim("receipt")).toMatchObject({
+      id: firstUpdate!.id, job_type: "receipt_request", payload: { delivery_receipt_update: true }, status: "processing",
+    });
+    const [item] = (await database.query<{ id: string }>("select id from public.order_items where order_id = $1 limit 1", [order])).rows;
+    const edited = await call<{ total_cents: number }>("authenticated", cashierId, "public.wayne_pos_edit_items($1, $2)", [order, JSON.stringify({
+      idempotency_key: "delivery-receipt-edit-01", quantities: [{ id: item!.id, quantity: 2 }],
+    })]);
+    expect(edited.total_cents).toBeGreaterThan(second.total_cents);
+    const updates = (await receiptJobs(order)).filter(job => job.job_type === "delivery_receipt_update");
+    expect(updates).toEqual([expect.objectContaining({
+      id: firstUpdate!.id, status: "processing", lease_token: expect.any(String),
+      payload: expect.objectContaining({ reprint_after_processing: true }),
+    })]);
+    await call("authenticated", cashierId, "public.wayne_finish_print_job($1, $2, true)", [firstUpdate!.id, updates[0]!.lease_token]);
+    expect((await receiptJobs(order)).filter(job => job.job_type === "delivery_receipt_update")).toEqual([
+      expect.objectContaining({ id: firstUpdate!.id, status: "pending", lease_token: null }),
+    ]);
+    await database.query("update public.orders set fulfillment_type = 'pickup' where id = $1", [order]);
+    expect((await receiptJobs(order)).filter(job => job.status === "pending")).toEqual([]);
+  });
+
+  it("queues revisions for online and register deliveries, while skipping pickup and driver cashout tips", async () => {
+    for (const [source, fulfillment, expected] of [
+      ["online", "delivery", true], ["pos", "delivery", true], ["phone", "pickup", false],
+    ] as const) {
+      const order = await onlineOrder("placed", source, fulfillment);
+      await database.query("update public.print_jobs set status = 'printed' where order_id = $1 and destination = 'receipt'", [order]);
+      await database.query("update public.orders set status = 'completed', tip_cents = 100, total_cents = total_cents + 100 where id = $1", [order]);
+      expect((await receiptJobs(order)).some(job => job.job_type === "delivery_receipt_update")).toBe(false);
+      await database.query("update public.orders set subtotal_cents = subtotal_cents + 200, total_cents = total_cents + 200 where id = $1", [order]);
+      expect((await receiptJobs(order)).some(job => job.job_type === "delivery_receipt_update")).toBe(expected);
+    }
+  });
+
   it("clears old pending pickup slips during migration and preserves manual requests and print history", async () => {
     const pickup = await onlineOrder();
     await call("authenticated", cashierId, "public.wayne_request_receipt_print($1::uuid)", [pickup]);
@@ -185,10 +237,15 @@ describe("Phase 7 — store printers and the print station", () => {
        ($1, 'receipt', 'delivery_receipt', 'printed', '{}')`,
       [pickup],
     );
-    await database.exec(readFileSync(resolve(directory, "20261218080000_phone_and_online_delivery_receipts_only.sql"), "utf8"));
-    expect((await receiptJobs(pickup)).map((job) => `${job.job_type}/${job.status}`).sort()).toEqual([
-      "delivery_receipt/printed", "receipt_request/pending",
-    ]);
+    await database.exec("begin");
+    try {
+      await database.exec(readFileSync(resolve(directory, "20261218080000_phone_and_online_delivery_receipts_only.sql"), "utf8"));
+      expect((await receiptJobs(pickup)).map((job) => `${job.job_type}/${job.status}`).sort()).toEqual([
+        "delivery_receipt/printed", "receipt_request/pending",
+      ]);
+    } finally {
+      await database.exec("rollback");
+    }
   });
 
   it("stops queueing online delivery slips when the setting is switched off", async () => {

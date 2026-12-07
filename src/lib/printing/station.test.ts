@@ -102,6 +102,22 @@ describe("print station", () => {
     expect(out.printOnlineOrder).not.toHaveBeenCalled();
   });
 
+  it("prints the current delivery receipt with the revised items and total", async () => {
+    const out = printer({ ok: true });
+    const delivery = {
+      ...doc,
+      order: { ...doc.order, fulfillment_type: "delivery", subtotal_cents: 2400, total_cents: 2400 },
+      items: [...doc.items, { ...doc.items[0]!, name: "Cheese Pizza", line_total_cents: 2300 }],
+    };
+    const adapter = createOnlineOrderStationAdapter({ printer: out, tipSlip: "always", loadDocument: async () => delivery, now: () => now });
+    await adapter.print(job({ destination: "receipt", job_type: "receipt_request", payload: { delivery_receipt_update: true } }), {});
+    expect(out.printLayout).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ lines: expect.arrayContaining([
+      expect.objectContaining({ kind: "pair", left: expect.stringContaining("Cheese Pizza"), right: "$23.00" }),
+      expect.objectContaining({ kind: "pair", left: "TOTAL", right: "$24.00" }),
+    ]) }));
+    expect(out.printOnlineOrder).not.toHaveBeenCalled();
+  });
+
   it.each([["phone", "pickup"], ["pos", "delivery"]])("skips queued automatic slips for a current %s %s order", async (source, fulfillment_type) => {
     const out = printer({ ok: true });
     const current = { ...doc, order: { ...doc.order, source, fulfillment_type } };

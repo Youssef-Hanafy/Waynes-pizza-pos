@@ -186,7 +186,7 @@ function Welcome({ storeName }: { storeName: string }) {
   </Centered>;
 }
 
-function Totals({ state, big = true }: { state: DisplayState; big?: boolean }) {
+function Totals({ state }: { state: DisplayState }) {
   const row = (label: string, cents: number, show = true) => show ? <div className="flex justify-between gap-4 py-1 text-xl"><span>{label}</span><span className="tabular-nums">{formatCents(cents)}</span></div> : null;
   const breakdown = state.subtotal_cents > 0;
   return <div>
@@ -195,7 +195,7 @@ function Totals({ state, big = true }: { state: DisplayState; big?: boolean }) {
     {row("Delivery", state.delivery_fee_cents, breakdown && state.delivery_fee_cents > 0)}
     {row("Tax", state.tax_cents, breakdown)}
     {row("Tip", state.tip_cents, state.tip_cents > 0)}
-    <div className={`mt-2 flex justify-between gap-4 border-t-2 border-wayne-ink pt-3 font-black ${big ? "text-5xl" : "text-3xl"}`}><span>Total</span><span className="tabular-nums">{formatCents(state.total_cents)}</span></div>
+    <div className="mt-2 flex flex-wrap items-baseline gap-x-4 border-t-2 border-wayne-ink pt-3 text-5xl font-black"><span>Total</span><span className="ml-auto text-[clamp(2.5rem,15.25vw,3.375rem)] leading-none tabular-nums">{formatCents(state.total_cents)}</span></div>
   </div>;
 }
 
@@ -209,7 +209,7 @@ function OrderView({ state }: { state: DisplayState }) {
       </li>)}</ul> : state.phase === "pay" && state.message ? null
         : <p className="mt-6 text-2xl text-wayne-muted">{state.phase === "pay" ? "Ready to pay." : "Adding items…"}</p>}
     </section>
-    <section className="flex flex-col justify-end rounded-3xl bg-white p-5 shadow-sm">
+    <section className="flex min-w-0 flex-col justify-end rounded-3xl bg-white p-3 shadow-sm sm:p-5">
       {state.message ? <p className="mb-4 text-2xl font-bold">{state.message}</p> : null}
       <Totals state={state} />
     </section>
@@ -235,7 +235,7 @@ function TipChooser({ state, onAnswer }: { state: DisplayState; onAnswer: (tipCe
     </Centered>;
   }
   return <Centered>
-    <p className="text-sm font-black uppercase tracking-[0.2em] text-wayne-muted">Order total {formatCents(base)}</p>
+    <p className="text-sm font-black uppercase tracking-[0.2em] text-wayne-muted">Order total <span className="text-base tabular-nums">{formatCents(base)}</span></p>
     <p className="mt-2 text-5xl font-black">Add a tip?</p>
     <div className="mt-8 grid w-full max-w-3xl grid-cols-2 gap-4 md:grid-cols-4">
       {state.tip_percentages.slice(0, 4).map((percent) => <button className="flex min-h-28 flex-col items-center justify-center rounded-3xl bg-wayne-green text-white shadow-md active:scale-[0.98]" key={percent} onClick={() => onAnswer(tipFromPercent(base, percent))} type="button">
@@ -331,7 +331,7 @@ function SignaturePad({ state, onAnswer }: { state: DisplayState; onAnswer: (svg
   return <div className="flex min-h-0 flex-1 flex-col p-4 md:p-6">
     <div className="flex flex-wrap items-end justify-between gap-3">
       <p className="text-4xl font-black">Please sign{sendIn !== null ? <span className="ml-3 text-xl font-bold text-wayne-muted">Saving in {sendIn}…</span> : null}</p>
-      <p className="text-3xl font-black tabular-nums">Total {formatCents(state.total_cents)}</p>
+      <p className="text-3xl font-black">Total <span className="text-[2.125rem] tabular-nums">{formatCents(state.total_cents)}</span></p>
     </div>
     <canvas className="mt-4 min-h-64 w-full flex-1 touch-none rounded-3xl border-4 border-dashed border-wayne-border-strong bg-white" onPointerCancel={up} onPointerDown={down} onPointerLeave={up} onPointerMove={move} onPointerUp={up} ref={canvas} />
     <div className="mt-4 grid grid-cols-2 gap-4">
