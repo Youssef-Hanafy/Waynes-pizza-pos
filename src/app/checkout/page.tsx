@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { SiteIcon } from "@/components/site/site-icon";
 import type { Metadata } from "next";
 import { SiteFooter } from "@/components/site/site-footer";
@@ -21,13 +22,14 @@ export default async function CheckoutPage({
 }: {
   searchParams: Promise<{ fulfillment?: string }>;
 }) {
-  const [settings, menu, paymentConfig, params] = await Promise.all([
+  const { fulfillment } = await searchParams;
+  if (fulfillment !== "pickup" && fulfillment !== "delivery") redirect("/menu#cart");
+
+  const [settings, menu, paymentConfig] = await Promise.all([
     storefrontSettings("online_ordering"),
     getPublicMenuResult(),
     getCheckoutPaymentConfig(),
-    searchParams,
   ]);
-  const fulfillment = params.fulfillment === "delivery" ? "delivery" : "pickup";
   // Open when the store is open and a card can be taken or TEST ordering is on.
   const orderingOpen =
     isStoreOpenNow(settings) && (settings.test_ordering_enabled || paymentConfig !== null);

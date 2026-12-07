@@ -104,3 +104,43 @@ test('a delivery-only Deal switches an existing pickup cart to delivery', async 
   await expect(cart.getByText('Delivery deal fixture', { exact: true })).toBeVisible();
   await expect(cart.getByRole('link', { name: 'Continue to checkout' })).toHaveAttribute('href', '/checkout?fulfillment=delivery');
 });
+
+test('delivery address and cart survive returning to the menu through the header', async ({ page }) => {
+  await page.goto('/menu?fulfillment=delivery');
+  const address = page.getByRole('dialog');
+  await address.getByLabel('First name').fill('Test');
+  await address.getByPlaceholder('123 West Boylston St').fill('1 Test St');
+  await address.getByLabel('City').fill('Grafton');
+  await address.getByLabel('State').fill('MA');
+  await address.getByLabel('ZIP').fill('01519');
+  await address.getByRole('button', { name: 'Start my order' }).click();
+  const item = page.locator('article').filter({ hasText: 'Cheeseburger Dinner' });
+  await item.getByRole('button', { name: 'Customize & add' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: /^Add/ }).click();
+  await page.getByRole('link', { name: 'Offers', exact: true }).click();
+  await expect(page).toHaveURL(/\/offers$/);
+  await page.goto('/menu');
+  await expect(page.getByRole('button', { name: 'Delivery', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.order-gate-summary')).toContainText('1 Test St');
+  const checkout = page.locator('#cart').getByRole('link', { name: 'Continue to checkout' });
+  await expect(checkout).toHaveAttribute('href', '/checkout?fulfillment=delivery');
+  await page.getByRole('link', { name: 'Cart', exact: true }).click();
+  await expect(checkout).toHaveAttribute('href', '/checkout?fulfillment=delivery');
+});
+
+test('closing the address prompt keeps delivery until pickup is explicitly selected', async ({ page }) => {
+  await page.goto('/menu?fulfillment=delivery');
+  const address = page.getByRole('dialog');
+  const heading = address.getByRole('heading', { name: 'Where are we bringing it?' });
+  await expect(heading).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(address).toBeHidden();
+  await expect(page).toHaveURL(/fulfillment=delivery$/);
+  await expect(page.getByRole('button', { name: 'Delivery', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  await page.reload();
+  await expect(heading).toBeVisible();
+  await address.getByRole('button', { name: 'Switch to pickup' }).click();
+  await expect(page).toHaveURL(/fulfillment=pickup$/);
+  await expect(address.getByRole('heading', { name: 'Who’s picking it up?' })).toBeVisible();
+});

@@ -28,15 +28,17 @@ export function OrderStartGate({
   deliveryMinutes,
   fulfillment,
   initial,
-  onCancel,
+  onDismiss,
   onSave,
+  onSwitchToPickup,
   open,
   pickupMinutes,
 }: {
   deliveryMinutes: number;
   fulfillment: "pickup" | "delivery";
   initial: OrderDetails | null;
-  onCancel: () => void;
+  onDismiss: () => void;
+  onSwitchToPickup?: () => void;
   onSave: (details: OrderDetails) => void;
   open: boolean;
   pickupMinutes: number;
@@ -73,7 +75,7 @@ export function OrderStartGate({
   const minutes = fulfillment === "delivery" ? deliveryMinutes : pickupMinutes;
 
   return (
-    <dialog className="order-gate" onCancel={onCancel} ref={dialog}>
+    <dialog className="order-gate" onCancel={onDismiss} ref={dialog}>
       <form onSubmit={submit}>
         <p className="eyebrow">
           {fulfillment === "delivery" ? "DELIVERY" : "PICKUP"}
@@ -222,8 +224,8 @@ export function OrderStartGate({
           <button className="order-button" type="submit">
             Start my order <SiteIcon name="arrow" size={17} />
           </button>
-          <button className="order-gate-cancel" onClick={onCancel} type="button">
-            {fulfillment === "delivery" ? "Switch to pickup" : "Just browsing"}
+          <button className="order-gate-cancel" onClick={onSwitchToPickup ?? onDismiss} type="button">
+            {onSwitchToPickup ? "Switch to pickup" : "Just browsing"}
           </button>
         </div>
       </form>

@@ -3,7 +3,7 @@
 import { useStorefrontBrand } from "@/components/site/storefront-brand";
 import { RewardsButton } from "@/components/site/rewards-experience";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { SiteIcon } from "@/components/site/site-icon";
 import { MenuImage } from "@/components/site/menu-image";
@@ -41,6 +41,7 @@ import type { CartLine } from "@/lib/orders/schemas";
 import { uuid } from "@/lib/uuid";
 
 type Fulfillment = "pickup" | "delivery";
+const FULFILLMENT_STORAGE_KEY = "wayne-fulfillment-v1";
 type MenuItem = PublicMenu[number]["items"][number];
 type Props = {
   menu: PublicMenu;
@@ -65,9 +66,13 @@ export function OrderMenuClient({
   pickupMinutes,
   deliveryMinutes,
 }: Props) {
-  const router = useRouter();
+  const requestedFulfillment = useSearchParams().get("fulfillment");
   const brand = useStorefrontBrand();
-  const [fulfillment, setFulfillment] = useState(initialFulfillment);
+  const [savedFulfillment, setSavedFulfillment] = useState<Fulfillment | null>(null);
+  const explicitFulfillment = requestedFulfillment === "pickup" || requestedFulfillment === "delivery"
+    ? requestedFulfillment
+    : null;
+  const fulfillment = explicitFulfillment ?? savedFulfillment ?? initialFulfillment;
   const [cart, setCart] = useState<CartLine[]>([]);
   const [hydrated, setHydrated] = useState(false);
   const [selected, setSelected] = useState<MenuItem | null>(() => {
@@ -116,15 +121,35 @@ export function OrderMenuClient({
   /* null means "decide from what we know": the gate opens by itself when the
      details for this fulfillment are missing. Opening or dismissing it by hand
      overrides that until the fulfillment changes. */
-  const [gateManual, setGateManual] = useState<boolean | null>(null);
+  const [gateManual, setGateManual] = useState<{ fulfillment: Fulfillment; open: boolean } | null>(null);
 
   useEffect(() => {
-    const saved = readOrderDetails(window.localStorage.getItem(ORDER_DETAILS_STORAGE_KEY));
+    let savedDetails: OrderDetails | null = null;
+    let savedMode: Fulfillment | null = null;
+    try {
+      savedDetails = readOrderDetails(window.localStorage.getItem(ORDER_DETAILS_STORAGE_KEY));
+      const storedMode = window.localStorage.getItem(FULFILLMENT_STORAGE_KEY);
+      savedMode = storedMode === "pickup" || storedMode === "delivery"
+        ? storedMode
+        : savedDetails?.fulfillment ?? null;
+    } catch {
+      // The URL carries the selection when browser storage is unavailable.
+    }
     queueMicrotask(() => {
-      setDetails(saved);
+      setDetails(savedDetails);
+      setSavedFulfillment(savedMode);
       setDetailsReady(true);
     });
   }, []);
+  useEffect(() => {
+    if (!explicitFulfillment) return;
+    queueMicrotask(() => setSavedFulfillment(explicitFulfillment));
+    try {
+      window.localStorage.setItem(FULFILLMENT_STORAGE_KEY, explicitFulfillment);
+    } catch {
+      // The URL carries the selection when browser storage is unavailable.
+    }
+  }, [explicitFulfillment]);
   useEffect(() => {
     const saved = readCart(window.localStorage.getItem(CART_STORAGE_KEY));
     queueMicrotask(() => {
@@ -148,14 +173,13 @@ export function OrderMenuClient({
   const itemCount = cart.reduce((sum, line) => sum + line.quantity, 0);
   function changeFulfillment(next: Fulfillment) {
     if (next === fulfillment) return;
-    setFulfillment(next);
     if (selected && !isAvailableForOnlineFulfillment(selected, next)) {
       setSelected(null);
       setEditingLine(null);
     }
     // Delivery and pickup ask for different things, so the question is open again.
     setGateManual(null);
-    router.replace(`/menu?fulfillment=${next}`, { scroll: false });
+    window.history.replaceState(null, "", `/menu?fulfillment=${next}`);
   }
 
   function saveDetails(next: OrderDetails) {
@@ -169,16 +193,15 @@ export function OrderMenuClient({
     setGateManual(null);
   }
 
-  function cancelGate() {
-    setGateManual(false);
-    // "Switch to pickup" is the honest way out of the delivery question: someone
-    // who cannot give an address can still come and get it.
-    if (fulfillment === "delivery" && pickupEnabled) changeFulfillment("pickup");
+  function setOrderPrompt(open: boolean) {
+    setGateManual({ fulfillment, open });
   }
 
   const detailsSet = orderDetailsComplete(details, fulfillment);
   // Ask as soon as the choice is made, not when they try to leave with a cart.
-  const gateOpen = gateManual ?? (detailsReady && orderingOpen && !detailsSet);
+  const gateOpen = detailsReady && (gateManual?.fulfillment === fulfillment
+    ? gateManual.open
+    : canCheckout && !detailsSet);
 
   function chooseCategory(categoryId: string) {
     setActiveCategory(categoryId);
@@ -208,7 +231,7 @@ export function OrderMenuClient({
                 </>
               )}
             </span>
-            <button onClick={() => setGateManual(true)} type="button">
+            <button onClick={() => setOrderPrompt(true)} type="button">
               Change
             </button>
           </div>
@@ -274,6 +297,10 @@ export function OrderMenuClient({
           <p className="mt-4 rounded-xl border border-wayne-warn/30 bg-wayne-warn-soft p-4 font-semibold">
             Online ordering is currently closed. You can browse, but checkout is
             unavailable.
+          </p>
+        ) : !fulfillmentAvailable ? (
+          <p className="mt-4 rounded-xl border border-wayne-warn/30 bg-wayne-warn-soft p-4 font-semibold">
+            Online {fulfillment} is currently unavailable.
           </p>
         ) : null}
         <div className="menu-category-board">
@@ -530,7 +557,7 @@ export function OrderMenuClient({
             ) : canCheckout ? (
               <button
                 className="order-button cart-checkout"
-                onClick={() => setGateManual(true)}
+                onClick={() => setOrderPrompt(true)}
                 type="button"
               >
                 {fulfillment === "delivery" ? "Add your address" : "Add your name"}{" "}
@@ -588,16 +615,20 @@ export function OrderMenuClient({
           </strong>
         </a>
       )}
-      <OrderStartGate
-        deliveryMinutes={deliveryMinutes}
-        fulfillment={fulfillment}
-        initial={details}
-        onCancel={cancelGate}
-        onSave={saveDetails}
-        open={gateOpen}
-        pickupMinutes={pickupMinutes}
-      />
-      {selected && detailsReady && !gateOpen ? (
+      {detailsReady ? (
+        <OrderStartGate
+          key={fulfillment}
+          deliveryMinutes={deliveryMinutes}
+          fulfillment={fulfillment}
+          initial={details}
+          onDismiss={() => setOrderPrompt(false)}
+          onSave={saveDetails}
+          onSwitchToPickup={fulfillment === "delivery" && pickupEnabled ? () => changeFulfillment("pickup") : undefined}
+          open={gateOpen}
+          pickupMinutes={pickupMinutes}
+        />
+      ) : null}
+      {selected && isAvailableForOnlineFulfillment(selected, fulfillment) && detailsReady && !gateOpen ? (
         <ItemDialog
           item={selected}
           orderingOpen={
