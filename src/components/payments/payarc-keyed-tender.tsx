@@ -21,6 +21,9 @@ export function PayarcKeyedTender({ config, orderId, customerName, totalCents, s
   const paymentId = useRef<string | null>(null);
   const requestKey = useRef(`payarc-keyed-${uuid()}`);
   const [unknown, setUnknown] = useState(false);
+  /** A card Payarc never answered, still holding this order. */
+  const [openPayment, setOpenPayment] = useState<{ payment_id: string; amount_cents: number; can_release: boolean } | null>(null);
+  const [confirmUnlock, setConfirmUnlock] = useState(false);
   const [tip, setTip] = useState("0");
   const [baseCents, setBaseCents] = useState(totalCents);
   const payableCents = useRef(totalCents);
@@ -52,8 +55,13 @@ export function PayarcKeyedTender({ config, orderId, customerName, totalCents, s
       const response = await fetch("/api/pos/keyed-card/payarc", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(paymentId.current ? { payment_id: paymentId.current } : submission.current), signal: AbortSignal.timeout(45_000),
       });
-      const body = await response.json().catch(() => null) as { payment_id?: string; payment_status?: string; error?: string } | null;
+      const body = await response.json().catch(() => null) as { payment_id?: string; payment_status?: string; error?: string; open_payment?: { payment_id: string; amount_cents: number; can_release: boolean } } | null;
       if (body?.payment_id) paymentId.current = body.payment_id;
+      setOpenPayment(body?.open_payment ?? null); setConfirmUnlock(false);
+      if (body?.open_payment && !paymentId.current) {
+        // An earlier card holds the order; this card was never sent. Check that one instead.
+        paymentId.current = body.open_payment.payment_id;
+      }
       if (body?.payment_status === "captured") { submission.current = null; onLock?.(false); setUnknown(false); onPaid(payableCents.current); return; }
       if (body?.payment_status === "failed" || body?.payment_status === "voided") {
         submission.current = null; paymentId.current = null; requestKey.current = `payarc-keyed-${uuid()}`; onLock?.(false); setUnknown(false);
@@ -63,11 +71,31 @@ export function PayarcKeyedTender({ config, orderId, customerName, totalCents, s
     } catch (error) { onError(error instanceof Error ? error.message : "Check the payment before charging again."); }
     finally { setBusy(false); }
   }
+  /** Staff checked the Payarc portal: that card was NOT charged. Unlock the order. */
+  async function unlock() {
+    if (!openPayment) return;
+    if (!confirmUnlock) { setConfirmUnlock(true); return; }
+    setBusy(true); onError("");
+    try {
+      const response = await fetch("/api/pos/keyed-card/payarc", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ release_payment_id: openPayment.payment_id }), signal: AbortSignal.timeout(30_000) });
+      const body = await response.json().catch(() => null) as { payment_status?: string; error?: string } | null;
+      if (body?.payment_status === "captured") { setOpenPayment(null); submission.current = null; onLock?.(false); setUnknown(false); onPaid(payableCents.current); return; }
+      if (!response.ok || (body?.payment_status !== "failed" && body?.payment_status !== "voided")) throw new Error(body?.error ?? "The order could not be unlocked.");
+      submission.current = null; paymentId.current = null; requestKey.current = `payarc-keyed-${uuid()}`;
+      setOpenPayment(null); setConfirmUnlock(false); setUnknown(false); onLock?.(false);
+      onError("Unlocked. Enter the card again, or take cash.");
+    } catch (error) { setConfirmUnlock(false); onError(error instanceof Error ? error.message : "The order could not be unlocked."); }
+    finally { setBusy(false); }
+  }
   return <div className="rounded-2xl border-2 border-wayne-green p-3">
     <h2 className="text-xl font-black">Key in the card</h2>
     <p className="mt-1 text-sm text-wayne-muted">{customerName} · add any tip before payment. Extra slip tips can be added before batching.</p>
     {allowTip ? <Input disabled={busy || unknown} label="Tip before payment ($)" name="payarc_tip" inputMode="decimal" value={tip} onChange={(event) => setTip(event.target.value)} /> : null}
     <div className={unknown ? "pointer-events-none mt-2 opacity-50" : "mt-2"}><PayarcCardField compact config={config} onReady={onReady} onStatus={onStatus} /></div>
     <Button className="mt-3 w-full text-xl" disabled={busy || (!ready && !unknown)} onClick={() => { void submit(); }} size="lg">{busy ? "Checking Payarc…" : unknown ? "Check this payment again" : `Charge ${formatCents(baseCents + (allowTip && /^\d+(\.\d{1,2})?$/.test(tip) ? Math.round(Number(tip) * 100) : 0))}`}</Button>
+    {openPayment?.can_release ? <div className="mt-2 rounded-xl bg-wayne-warn-soft p-3">
+      <p className="text-sm font-bold">{confirmUnlock ? `Only if the Payarc portal shows NO ${formatCents(openPayment.amount_cents)} charge. Tap again to unlock.` : `Payarc never answered for the ${formatCents(openPayment.amount_cents)} card.`}</p>
+      <Button className="mt-2 w-full" disabled={busy} onClick={() => { void unlock(); }} variant={confirmUnlock ? "primary" : "secondary"}>{confirmUnlock ? "Yes — not charged, unlock the order" : "Not charged — unlock the order"}</Button>
+    </div> : null}
   </div>;
 }

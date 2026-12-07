@@ -30,6 +30,39 @@ export function mapPayarcCharge(charge: PayarcCharge): ProviderPayment {
   };
 }
 
+/** A short, safe reason from a Payarc refusal. Never echoes the processor payload itself. */
+export function payarcDeclineReason(body: unknown) {
+  const text = (() => { try { return JSON.stringify(body ?? "").toLowerCase(); } catch { return ""; } })();
+  if (text.includes("insufficient")) return "Insufficient funds";
+  if (text.includes("expired")) return "The card is expired";
+  if (/\b(cvv|cvc|cvv2|security code)\b/.test(text)) return "The security code did not match";
+  if (/\b(avs|zip|postal)\b/.test(text)) return "The ZIP code did not match";
+  if (text.includes("do not honor") || text.includes("do_not_honor")) return "The bank declined it (do not honor)";
+  if (text.includes("lost") || text.includes("stolen") || text.includes("pick up")) return "The bank declined it";
+  if (text.includes("limit")) return "The card is over its limit";
+  if (text.includes("declin")) return "The card was declined";
+  return null;
+}
+
+/**
+ * Payarc answers a refused card with a 4xx error and creates no charge. Those
+ * answers are final: the attempt is failed so the order is never left frozen.
+ * Timeouts, rate limits, idempotency conflicts and 5xx stay uncertain.
+ */
+const finalRefusals = new Set([400, 401, 402, 403, 404, 422]);
+function finalChargeRefusal(error: unknown): never {
+  if (error instanceof PaymentProviderError && error.retryable) {
+    const { httpStatus, declineReason } = error as PaymentProviderError & { httpStatus?: number; declineReason?: string | null };
+    if (httpStatus && finalRefusals.has(httpStatus)) {
+      const message = httpStatus === 401 || httpStatus === 403
+        ? "Payarc refused the request (account access). Nothing was charged."
+        : `${declineReason ?? "Payarc declined the card"}. Nothing was charged — try another card or payment.`;
+      throw new PaymentProviderError(message, `PAYARC_DECLINED_${httpStatus}`, false);
+    }
+  }
+  throw error;
+}
+
 function mapRefund(refund: PayarcRefund): ProviderRefund {
   return { providerRefundId: refund.id ?? null, providerStatus: refund.status ?? "unknown",
     status: refund.status === "refunded" ? "completed" : refund.status === "failed" ? "failed" : "pending", failureReason: null };
@@ -47,7 +80,8 @@ export function createPayarcProvider(config: { apiToken: string; environment: "s
     const data: unknown = await response.json().catch(() => null);
     if (!response.ok) {
       // Do not expose processor payloads: they may echo sensitive payment input.
-      throw new PaymentProviderError(response.status === 422 ? "Payarc rejected the request. Review the transaction in Payarc before trying another payment." : "Payarc could not complete the request. Check the payment before trying again.", `PAYARC_HTTP_${response.status}`, true);
+      throw Object.assign(new PaymentProviderError(response.status === 422 ? "Payarc rejected the request. Review the transaction in Payarc before trying another payment." : "Payarc could not complete the request. Check the payment before trying again.", `PAYARC_HTTP_${response.status}`, true),
+        { httpStatus: response.status, declineReason: payarcDeclineReason(data) });
     }
     if (responseOptional) return data as T;
     if (!data || typeof data !== "object" || !("data" in data)) throw new PaymentProviderError("Payarc returned an incomplete response. Check the transaction before retrying.", "INVALID_RESPONSE", true);
@@ -58,7 +92,8 @@ export function createPayarcProvider(config: { apiToken: string; environment: "s
   return {
     code: "payarc",
     async createOnlinePayment({ amountCents, idempotencyKey, sourceId, referenceId }) {
-      const charge = await call<PayarcCharge>("/charges", "POST", { amount: amountCents, currency: "usd", token_id: sourceId, capture: 1, statement_description: referenceId }, idempotencyKey);
+      const charge = await call<PayarcCharge>("/charges", "POST", { amount: amountCents, currency: "usd", token_id: sourceId, capture: 1, statement_description: referenceId }, idempotencyKey)
+        .catch(finalChargeRefusal);
       if (!charge.id) throw new PaymentProviderError("Payarc returned no charge ID. Check Payarc before paying again.", "INVALID_RESPONSE", true);
       return mapPayarcCharge(charge);
     },
@@ -72,7 +107,7 @@ export function createPayarcProvider(config: { apiToken: string; environment: "s
         amount: amountCents, currency: "usd", card_id: card.id,
         ...(card.customer_id ? { customer_id: card.customer_id } : {}),
         capture: 1, statement_description: referenceId,
-      }, idempotencyKey);
+      }, idempotencyKey).catch(finalChargeRefusal);
       if (!charge.id) throw new PaymentProviderError("Payarc returned no charge ID. Check this extra charge before paying again.", "INVALID_RESPONSE", true);
       return mapPayarcCharge(charge);
     },
