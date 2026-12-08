@@ -94,7 +94,7 @@ describe("Wayne's household activity on PostgreSQL", () => {
     expect(empty).toMatchObject({ addresses: [], household: null });
   });
 
-  it("keeps an addressless contact's activity without qualifying them for inactivity discounts", async () => {
+  it("uses individual inactivity when a contact has no household", async () => {
     const phone = "5085556107";
     const customer = await pos<Customer>("select public.wayne_pos_save_customer($1) value", { phone });
     const oldOne = await order(phone);
@@ -103,7 +103,7 @@ describe("Wayne's household activity on PostgreSQL", () => {
     await retime(oldTwo.id, 40);
     const contact = (await db.admin.query("select public.wayne_customer_hanafy_properties($1) value", [customer.id])).rows[0].value;
     expect(contact).toMatchObject({ household: null, order_count: 2, last_order_at: expect.any(String), customer_last_order_at: expect.any(String) });
-    expect(contact.segments).not.toContainEqual(expect.objectContaining({ name: "30-day inactive" }));
+    expect(contact.segments).toContainEqual(expect.objectContaining({ name: "30-day inactive" }));
   });
 
   it("invalidates an inactivity event already queued when another phone orders at that address", async () => {
@@ -115,6 +115,7 @@ describe("Wayne's household activity on PostgreSQL", () => {
     await retime(oldOne.id, 45);
     const oldTwo = await order(phone, address);
     await retime(oldTwo.id, 40);
+    await db.admin.query("update public.orders set status='completed',completed_at=placed_at where id in ($1,$2)", [oldOne.id, oldTwo.id]);
     await db.admin.query("select public.wayne_apply_customer_segments($1), public.wayne_apply_customer_segments($2)", [customer.id, peer.id]);
 
     const queued = await db.admin.query(
@@ -135,7 +136,8 @@ describe("Wayne's household activity on PostgreSQL", () => {
     expect(await audience()).toHaveLength(1);
 
     const peerOrder = await order("5085556106");
-    expect(await metrics(customer.id)).toMatchObject({ last_completed_order_at: null });
+    expect(await current()).toBe(true);
+    expect(await metrics(customer.id)).toMatchObject({ last_completed_order_at: expect.any(String) });
     await db.admin.query("update public.orders set status='completed',completed_at=now() where id=$1", [peerOrder.id]);
     const live = (await db.admin.query("select public.wayne_crm_household_activity(array[$1::uuid]) value", [customer.id])).rows[0].value;
     expect(live[customer.id]).toMatchObject({ individual_last_order_at: expect.any(String), household: {
