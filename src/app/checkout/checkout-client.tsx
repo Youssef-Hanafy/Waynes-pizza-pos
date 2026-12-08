@@ -683,9 +683,7 @@ export function CheckoutClient({
         </div>
         {promoApplied && appliedPromo ? (
           <div aria-live="polite" className="mt-2 rounded-lg bg-wayne-ok-soft p-3 text-sm">
-            <strong className="text-wayne-ok">You save {formatCents(discount)}!</strong>
-            {appliedPromo.description ? <span className="block text-wayne-muted">{appliedPromo.description}</span> : null}
-            {appliedPromo.needs_phone ? <span className="block text-wayne-muted">Use the phone number this code was sent to.</span> : null}
+            <strong className="text-wayne-ok">You saved {formatCents(discount)}!</strong>
           </div>
         ) : promoMessage ? (
           <p aria-live="polite" className="mt-2 rounded-lg bg-wayne-alert-soft p-3 text-sm font-bold text-wayne-alert">{promoMessage}</p>
