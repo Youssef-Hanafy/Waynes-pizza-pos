@@ -28,8 +28,8 @@ export function isSearchable(query: string) {
  * text changes, and ignores any answer that arrives for older text, so the
  * list always matches what is in the box.
  */
-export function useCustomerSearch(query: string, options: { delayMs?: number; enabled?: boolean } = {}): CustomerSearchState {
-  const { delayMs = 250, enabled = true } = options;
+export function useCustomerSearch(query: string, options: { delayMs?: number; enabled?: boolean; households?: boolean; revision?: number } = {}): CustomerSearchState {
+  const { delayMs = 250, enabled = true, households = false, revision = 0 } = options;
   const [state, setState] = useState<CustomerSearchState>({ results: [], busy: false, error: "", searched: "" });
   const text = query.trim();
   const active = enabled && isSearchable(text);
@@ -43,7 +43,9 @@ export function useCustomerSearch(query: string, options: { delayMs?: number; en
     const mark = window.setTimeout(() => setState((current) => ({ ...current, busy: true })), 0);
     const timer = window.setTimeout(async () => {
       try {
-        const response = await fetch(`/api/pos/customers?q=${encodeURIComponent(text.slice(0, 100))}`, { cache: "no-store", signal: controller.signal });
+        const params = new URLSearchParams({ q: text.slice(0, 100) });
+        if (households) params.set("households", "1");
+        const response = await fetch(`/api/pos/customers?${params}`, { cache: "no-store", signal: controller.signal });
         const body: unknown = await response.json().catch(() => null);
         const parsed = posCustomerSchema.array().safeParse(body);
         if (controller.signal.aborted) return;
@@ -59,7 +61,7 @@ export function useCustomerSearch(query: string, options: { delayMs?: number; en
       }
     }, delayMs);
     return () => { controller.abort(); window.clearTimeout(timer); window.clearTimeout(mark); };
-  }, [active, delayMs, text]);
+  }, [active, delayMs, households, revision, text]);
 
   return active ? state.searched === text ? state : { results: [], busy: true, error: "", searched: "" } : { results: [], busy: false, error: "", searched: "" };
 }

@@ -155,8 +155,14 @@ it("uses the same promotion code for the whole targeted group without minting ch
   const customer = (await db.admin.query("select id from customers where phone_normalized='+15085550111'")).rows[0].id;
   const offer = (await db.admin.query(`insert into promotions(code,discount_type,discount_value,private,delivery,crm_event_name,audience_segment_id)
     values ('COMEAGAIN','percent',1000,true,'segment_entered','come_again',$1) returning id`, [group])).rows[0].id;
-  await db.admin.query(`insert into customer_segment_memberships(customer_id,segment_id,entered_at,evaluated_at)
-    values ($1,$2,now(),now())`, [customer, group]);
+  await db.admin.query(`insert into public.orders (
+    order_number, customer_id, source, fulfillment_type, status, payment_status, payment_method,
+    placed_at, idempotency_key, pricing_snapshot, customer_name_snapshot, customer_phone_snapshot,
+    delivery_address_snapshot, subtotal_cents, total_cents
+  ) select 'W-HISTORY-' || age, $1, 'phone', 'delivery', 'completed', 'paid', 'cash',
+    now() - make_interval(days => age), 'inactive-order-key-' || age, '{}'::jsonb, 'Rita First', '+15085550111',
+    '{"address1":"9 Maple St","address2":"","city":"Worcester","state":"MA","postal_code":"01606"}'::jsonb, 3000, 3200
+  from unnest(array[40,35]) age`, [customer]);
   const events = await db.admin.query(`select payload#>>'{data,reward,code}' as code, payload#>>'{data,reward,offer_id}' as offer_id
     from integration_outbox where event_type='customer.offer.come_again'`);
   expect(events.rows).toEqual([{ code: "COMEAGAIN", offer_id: offer }]);

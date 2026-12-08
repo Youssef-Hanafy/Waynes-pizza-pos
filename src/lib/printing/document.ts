@@ -152,7 +152,13 @@ function itemLines(item: PrintDocument["items"][number], withPrice: boolean): Pr
 }
 
 /** Customer receipt: everything, with prices and totals. */
-export function buildReceipt(doc: PrintDocument): PrintLayout {
+export function buildReceipt(doc: PrintDocument, addedQuantities?: Record<string, unknown>): PrintLayout {
+  const items = addedQuantities ? doc.items.flatMap((item) => {
+    const added = addedQuantities[item.id];
+    if (typeof added !== "number" || !Number.isInteger(added) || added <= 0) return [];
+    const quantity = Math.min(added, item.quantity);
+    return [{ ...item, quantity, line_total_cents: Math.round(item.line_total_cents * quantity / item.quantity) }];
+  }) : doc.items;
   const store = doc.store;
   const order = doc.order;
   const lines: PrintLine[] = [
@@ -163,15 +169,16 @@ export function buildReceipt(doc: PrintDocument): PrintLayout {
     { kind: "rule" },
     ...heading(doc),
     { kind: "rule" },
-    ...doc.items.flatMap((item) => itemLines(item, true)),
+    ...(addedQuantities ? [{ kind: "text" as const, text: "ITEMS ADDED", align: "center" as const, bold: true }] : []),
+    ...items.flatMap((item) => itemLines(item, true)),
     { kind: "rule" },
-    { kind: "pair", left: "Subtotal", right: money(order.subtotal_cents) },
+    { kind: "pair", left: addedQuantities ? "Order subtotal" : "Subtotal", right: money(order.subtotal_cents) },
   ];
   if (order.discount_cents) lines.push({ kind: "pair", left: "Discount", right: money(-order.discount_cents) });
   if (order.delivery_fee_cents) lines.push({ kind: "pair", left: "Delivery fee", right: money(order.delivery_fee_cents) });
   lines.push({ kind: "pair", left: "Tax", right: money(order.tax_cents) });
   if (order.tip_cents) lines.push({ kind: "pair", left: "Tip", right: money(order.tip_cents) });
-  lines.push({ kind: "pair", left: "TOTAL", right: money(order.total_cents), bold: true, large: true });
+  lines.push({ kind: "pair", left: addedQuantities ? "ORDER TOTAL" : "TOTAL", right: money(order.total_cents), bold: true, large: true });
   lines.push({ kind: "text", text: paymentLine(order.payment_method, order.payment_status, order.fulfillment_type, order.tip_cents), align: "center", bold: true });
   if (order.special_instructions) lines.push({ kind: "text", text: `Notes: ${order.special_instructions}` });
   if (order.taken_by) lines.push({ kind: "text", text: `Taken by ${order.taken_by}`, align: "center" });

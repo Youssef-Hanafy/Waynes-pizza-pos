@@ -108,6 +108,7 @@ export const skipReasonLabels: Record<string, string> = {
   no_consent: "Not subscribed to texts",
   suppressed: "Opted out (STOP)",
   no_recipient: "No phone number",
+  household_inactivity: "Household no longer qualifies for this inactivity offer",
 };
 
 /** Readable text for the database's messaging errors. */

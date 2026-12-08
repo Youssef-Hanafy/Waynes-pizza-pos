@@ -57,7 +57,7 @@ describe("Phase 7 — store printers and the print station", () => {
   }, 120_000);
   afterAll(async () => database.close());
 
-  type Job = { id: string; order_id: string; destination: string; job_type: string; status: string; lease_token: string | null; last_error: string | null };
+  type Job = { id: string; order_id: string; destination: string; job_type: string; status: string; lease_token: string | null; last_error: string | null; payload: Record<string, unknown> };
   const claim = (destination: string) => call<Job | null>("authenticated", cashierId, "public.wayne_claim_print_job($1, 'station-test')", [destination]);
   let onlineNumber = 0;
   async function onlineOrder(status = "placed", source = "online", fulfillment = "pickup") {
@@ -189,7 +189,8 @@ describe("Phase 7 — store printers and the print station", () => {
     const second = await add("delivery-receipt-add-02");
     expect(second.total_cents).toBeGreaterThan(first.total_cents);
     const [firstUpdate] = (await receiptJobs(order)).filter(job => job.job_type === "delivery_receipt_update");
-    expect(firstUpdate).toMatchObject({ status: "pending" });
+    const [newLine] = (await database.query<{ id: string }>("select id from public.order_items where order_id = $1 order by created_at desc limit 1", [order])).rows;
+    expect(firstUpdate).toMatchObject({ status: "pending", payload: { item_quantities: { [newLine!.id]: 1 } } });
     expect(await add("delivery-receipt-add-02")).toMatchObject({ duplicate: true, total_cents: second.total_cents });
     expect((await receiptJobs(order)).filter(job => job.job_type === "delivery_receipt_update")).toHaveLength(1);
 
@@ -202,28 +203,35 @@ describe("Phase 7 — store printers and the print station", () => {
       idempotency_key: "delivery-receipt-edit-01", quantities: [{ id: item!.id, quantity: 2 }],
     })]);
     expect(edited.total_cents).toBeGreaterThan(second.total_cents);
-    const updates = (await receiptJobs(order)).filter(job => job.job_type === "delivery_receipt_update");
-    expect(updates).toEqual([expect.objectContaining({
-      id: firstUpdate!.id, status: "processing", lease_token: expect.any(String),
-      payload: expect.objectContaining({ reprint_after_processing: true }),
-    })]);
-    await call("authenticated", cashierId, "public.wayne_finish_print_job($1, $2, true)", [firstUpdate!.id, updates[0]!.lease_token]);
-    expect((await receiptJobs(order)).filter(job => job.job_type === "delivery_receipt_update")).toEqual([
-      expect.objectContaining({ id: firstUpdate!.id, status: "pending", lease_token: null }),
-    ]);
+    const [inFlight] = (await receiptJobs(order)).filter(job => job.job_type === "delivery_receipt_update");
+    expect(inFlight).toMatchObject({ id: firstUpdate!.id, status: "processing", lease_token: expect.any(String), payload: {
+      item_quantities: { [newLine!.id]: 1 }, next_item_quantities: { [item!.id]: 1 },
+    } });
+    await call("authenticated", cashierId, "public.wayne_finish_print_job($1, $2, true)", [firstUpdate!.id, inFlight!.lease_token]);
+    const [followUp] = (await receiptJobs(order)).filter(job => job.job_type === "delivery_receipt_update");
+    expect(followUp).toMatchObject({ id: firstUpdate!.id, status: "pending", lease_token: null, payload: {
+      item_quantities: { [item!.id]: 1 },
+    } });
+    expect(followUp?.payload.next_item_quantities).toBeUndefined();
     await database.query("update public.orders set fulfillment_type = 'pickup' where id = $1", [order]);
     expect((await receiptJobs(order)).filter(job => job.status === "pending")).toEqual([]);
   });
 
-  it("queues revisions for online and register deliveries, while skipping pickup and driver cashout tips", async () => {
+  it("queues additions for online and register deliveries, while skipping pickup and all tip-only changes", async () => {
     for (const [source, fulfillment, expected] of [
       ["online", "delivery", true], ["pos", "delivery", true], ["phone", "pickup", false],
     ] as const) {
       const order = await onlineOrder("placed", source, fulfillment);
       await database.query("update public.print_jobs set status = 'printed' where order_id = $1 and destination = 'receipt'", [order]);
-      await database.query("update public.orders set status = 'completed', tip_cents = 100, total_cents = total_cents + 100 where id = $1", [order]);
-      expect((await receiptJobs(order)).some(job => job.job_type === "delivery_receipt_update")).toBe(false);
+      for (const status of ["placed", "completed"]) {
+        await database.query("update public.orders set status = $2, tip_cents = tip_cents + 100, total_cents = total_cents + 100 where id = $1", [order, status]);
+        expect((await receiptJobs(order)).some(job => job.job_type === "delivery_receipt_update")).toBe(false);
+      }
       await database.query("update public.orders set subtotal_cents = subtotal_cents + 200, total_cents = total_cents + 200 where id = $1", [order]);
+      expect((await receiptJobs(order)).some(job => job.job_type === "delivery_receipt_update")).toBe(false);
+      await call("authenticated", cashierId, "public.wayne_pos_add_items($1, $2)", [order, JSON.stringify({
+        idempotency_key: `delivery-add-check-${source}`, items: [{ menu_item_id: itemId, quantity: 1, modifiers: [] }],
+      })]);
       expect((await receiptJobs(order)).some(job => job.job_type === "delivery_receipt_update")).toBe(expected);
     }
   });

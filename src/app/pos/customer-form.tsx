@@ -46,6 +46,15 @@ export function CustomerForm({ customer, initialPhone = "", initialName = "", su
   const [email, setEmail] = useState(customer?.email ?? "");
   const [extraPhone, setExtraPhone] = useState("");
   const [address, setAddress] = useState(blankAddress);
+  const [addressChanges, setAddressChanges] = useState<Record<string, typeof address | null>>({});
+  const changeAddress = (id: string, value: typeof address | null | undefined) => {
+    setAddressChanges((current) => {
+      const next = { ...current };
+      if (value === undefined) delete next[id];
+      else next[id] = value;
+      return next;
+    });
+  };
   const [showAddress, setShowAddress] = useState(!customer);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -67,6 +76,9 @@ export function CustomerForm({ customer, initialPhone = "", initialName = "", su
         body: JSON.stringify({
           customer_id: customer?.id ?? "", first_name: firstName, last_name: lastName, phone, email,
           extra_phone: extraPhone, address: address.address1.trim() ? address : undefined,
+          address_changes: customer?.addresses.flatMap((saved) => saved.id in addressChanges
+            ? [{ id: saved.id, updated_at: saved.updated_at, address: addressChanges[saved.id] }]
+            : []),
         }),
         signal: AbortSignal.timeout(12_000),
       });
@@ -105,16 +117,23 @@ export function CustomerForm({ customer, initialPhone = "", initialName = "", su
       <Input id="cf-email" label="Email (optional)" onChange={(e) => setEmail(e.target.value)} type="text" inputMode="email" value={email} />
       <Input hint="A second number they call from, such as a work or home line." inputMode="tel" id="cf-extra" label="Another number (optional)" onChange={(e) => setExtraPhone(e.target.value)} type="tel" value={extraPhone} />
     </div>
+    {customer?.addresses.map((saved) => {
+      const draft = addressChanges[saved.id];
+      return <fieldset className="grid gap-3 rounded-xl border border-wayne-border p-3" key={saved.id}>
+        <legend className="px-1 text-sm font-black">{saved.is_default ? "Default address" : "Saved address"}</legend>
+        {draft ? <AddressFields address={draft} id={saved.id} required setAddress={(value) => changeAddress(saved.id, value)} />
+          : <p className={draft === null ? "line-through text-wayne-muted" : ""}>{saved.address1}{saved.address2 ? `, ${saved.address2}` : ""} · {saved.city}, {saved.state} {saved.postal_code}</p>}
+        <div className="flex gap-2">
+          {draft === undefined
+            ? <Button onClick={() => changeAddress(saved.id, saved)} size="sm" type="button" variant="secondary">Edit address</Button>
+            : <Button onClick={() => changeAddress(saved.id, undefined)} size="sm" type="button" variant="secondary">{draft === null ? "Undo removal" : "Undo edit"}</Button>}
+          {draft !== null ? <Button onClick={() => changeAddress(saved.id, null)} size="sm" type="button" variant="ghost">Remove address</Button> : <span className="self-center text-sm">Removed when you save</span>}
+        </div>
+      </fieldset>;
+    })}
     {showAddress ? <fieldset className="grid gap-3 rounded-xl border border-wayne-border p-3">
       <legend className="px-1 text-sm font-black">{customer ? "Add an address" : "Address (optional)"}</legend>
-      <PosAddressInput id="cf-address1" label="Find address" name="cf-address1" required={false} onAddressSelect={(selected) => setAddress({ ...address, ...selected })} onChange={(address1) => setAddress({ ...address, address1 })} value={address.address1} />
-      <div className="grid gap-3 sm:grid-cols-[1fr_1fr_6rem_7rem]">
-        <Input id="cf-address2" label="Unit" onChange={(e) => setAddress({ ...address, address2: e.target.value })} value={address.address2} />
-        <Input id="cf-city" label="City" onChange={(e) => setAddress({ ...address, city: e.target.value })} value={address.city} />
-        <Input id="cf-state" label="State" onChange={(e) => setAddress({ ...address, state: e.target.value })} value={address.state} />
-        <Input id="cf-zip" label="ZIP" onChange={(e) => setAddress({ ...address, postal_code: e.target.value })} value={address.postal_code} />
-      </div>
-      <Input id="cf-instructions" label="Delivery instructions" onChange={(e) => setAddress({ ...address, delivery_instructions: e.target.value })} value={address.delivery_instructions} />
+      <AddressFields address={address} id="cf" setAddress={setAddress} />
     </fieldset> : <Button onClick={() => setShowAddress(true)} size="sm" type="button" variant="ghost">+ Add an address</Button>}
     {error ? <p aria-live="polite" className="rounded-xl bg-wayne-alert-soft p-3 text-sm font-bold text-wayne-alert" ref={errorRef}>{error}</p> : null}
     <div className="flex flex-wrap gap-2">
@@ -123,4 +142,22 @@ export function CustomerForm({ customer, initialPhone = "", initialName = "", su
       {onCancel ? <Button onClick={onCancel} size="lg" type="button" variant="secondary">Cancel</Button> : null}
     </div>
   </form>;
+}
+
+function AddressFields({ address, id, required = false, setAddress }: {
+  address: ReturnType<typeof blankAddress>;
+  id: string;
+  required?: boolean;
+  setAddress: (value: ReturnType<typeof blankAddress>) => void;
+}) {
+  return <>
+    <PosAddressInput id={id + "-address1"} label="Street address" name={id + "-address1"} required={required} onAddressSelect={(selected) => setAddress({ ...address, ...selected })} onChange={(address1) => setAddress({ ...address, address1 })} value={address.address1} />
+    <div className="grid gap-3 sm:grid-cols-[1fr_1fr_6rem_7rem]">
+      <Input id={id + "-address2"} label="Unit" onChange={(e) => setAddress({ ...address, address2: e.target.value })} value={address.address2} />
+      <Input id={id + "-city"} label="City" onChange={(e) => setAddress({ ...address, city: e.target.value })} value={address.city} />
+      <Input id={id + "-state"} label="State" onChange={(e) => setAddress({ ...address, state: e.target.value })} value={address.state} />
+      <Input id={id + "-zip"} label="ZIP" onChange={(e) => setAddress({ ...address, postal_code: e.target.value })} value={address.postal_code} />
+    </div>
+    <Input id={id + "-instructions"} label="Delivery instructions" onChange={(e) => setAddress({ ...address, delivery_instructions: e.target.value })} value={address.delivery_instructions} />
+  </>;
 }

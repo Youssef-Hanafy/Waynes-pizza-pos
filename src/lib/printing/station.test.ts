@@ -102,19 +102,21 @@ describe("print station", () => {
     expect(out.printOnlineOrder).not.toHaveBeenCalled();
   });
 
-  it("prints the current delivery receipt with the revised items and total", async () => {
+  it("prints only added quantities with the current delivery order total", async () => {
     const out = printer({ ok: true });
+    const pizza = { ...doc.items[0]!, id: "66000000-0000-4000-8000-000000000012", name: "Cheese Pizza", quantity: 2, line_total_cents: 4600 };
     const delivery = {
       ...doc,
-      order: { ...doc.order, fulfillment_type: "delivery", subtotal_cents: 2400, total_cents: 2400 },
-      items: [...doc.items, { ...doc.items[0]!, name: "Cheese Pizza", line_total_cents: 2300 }],
+      order: { ...doc.order, fulfillment_type: "delivery", subtotal_cents: 4700, total_cents: 4700 },
+      items: [...doc.items, pizza],
     };
     const adapter = createOnlineOrderStationAdapter({ printer: out, tipSlip: "always", loadDocument: async () => delivery, now: () => now });
-    await adapter.print(job({ destination: "receipt", job_type: "receipt_request", payload: { delivery_receipt_update: true } }), {});
+    await adapter.print(job({ destination: "receipt", job_type: "receipt_request", payload: { delivery_receipt_update: true, item_quantities: { [pizza.id]: 1 } } }), {});
     expect(out.printLayout).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ lines: expect.arrayContaining([
-      expect.objectContaining({ kind: "pair", left: expect.stringContaining("Cheese Pizza"), right: "$23.00" }),
-      expect.objectContaining({ kind: "pair", left: "TOTAL", right: "$24.00" }),
+      expect.objectContaining({ kind: "pair", left: "1× Cheese Pizza", right: "$23.00" }),
+      expect.objectContaining({ kind: "pair", left: "ORDER TOTAL", right: "$47.00" }),
     ]) }));
+    expect(vi.mocked(out.printLayout).mock.calls[0]?.[0].lines).not.toContainEqual(expect.objectContaining({ left: expect.stringContaining("Coke") }));
     expect(out.printOnlineOrder).not.toHaveBeenCalled();
   });
 

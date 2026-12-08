@@ -11,7 +11,7 @@ import type { PrintQueueRepository } from "./worker";
  *   destination "kitchen", job kitchen_addition → TM-U220B, only the items added to an order after its ticket printed
  *   destination "receipt", job online_order    → TM-T20III, online delivery slip (+ tip & signature slip)
  *   destination "receipt", job delivery_receipt → TM-T20III, customer receipt (phone delivery)
- *   destination "receipt", job delivery_receipt_update → TM-T20III, customer receipt with the revised delivery total
+ *   destination "receipt", job delivery_receipt_update → TM-T20III, added items and the revised delivery total
  *   destination "receipt", job receipt_request  → TM-T20III, customer receipt someone asked for
  *   destination "receipt", job drawer_kick      → cash drawer on the TM-T20III's DK port (every payment taken at the store)
  *   destination "receipt", job tip_slip         → TM-T20III, tip & signature slip for a phone delivery card authorization
@@ -124,7 +124,8 @@ export function createOnlineOrderStationAdapter(options: {
       if (job.job_type === "online_order") {
         return settle(await options.printer.printOnlineOrder(job.order_id, { tipSlip: tipSlipWanted(options.tipSlip, job.payload.payment_method) }));
       }
-      const updatedDelivery = job.job_type === "receipt_request" && job.payload.delivery_receipt_update === true;
+      const updatedDelivery = job.job_type === "delivery_receipt_update" ||
+        (job.job_type === "receipt_request" && job.payload.delivery_receipt_update === true);
       if (job.job_type === "receipt_request" && !updatedDelivery) {
         return settle(await options.printer.printReceipt(job.order_id));
       }
@@ -138,6 +139,12 @@ export function createOnlineOrderStationAdapter(options: {
         // Recheck the current order because fulfillment can change after the job was queued.
         if (doc.order.fulfillment_type !== "delivery" || doc.order.status === "cancelled") return {};
         if (!updatedDelivery && doc.order.source !== "phone") return {};
+        const quantities = job.payload.item_quantities;
+        if (updatedDelivery && quantities && typeof quantities === "object" && !Array.isArray(quantities)) {
+          const added = quantities as Record<string, unknown>;
+          if (!doc.items.some((item) => Number(added[item.id]) > 0)) return {};
+          return settle(await options.printer.printLayout(buildReceipt(doc, added)));
+        }
         const layout = job.job_type === "tip_slip" ? buildTipSignatureSlip(doc) : buildReceipt(doc);
         return settle(await options.printer.printLayout(layout));
       }

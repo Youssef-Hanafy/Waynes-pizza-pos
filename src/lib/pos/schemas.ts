@@ -15,6 +15,17 @@ export const posCustomerAddressSchema = z.object({
   updated_at: z.string(),
 });
 
+export const posHouseholdSchema = z.object({
+  key: z.string(),
+  address: posCustomerAddressSchema.pick({ address1: true, address2: true, city: true, state: true, postal_code: true }),
+  first_order_at: z.string().nullable(),
+  last_order_at: z.string().nullable(),
+  order_count: z.number().int(),
+  lifetime_spend_cents: z.number().int(),
+  average_order_value_cents: z.number().int(),
+  orders_last_30_days: z.number().int(),
+});
+
 export const posCustomerSchema = z.object({
   id: z.uuid(),
   first_name: z.string(),
@@ -30,6 +41,7 @@ export const posCustomerSchema = z.object({
   /** Extra numbers the customer calls from (the primary one is `phone`). */
   phones: z.array(z.object({ phone: z.string(), label: z.string() })).optional().transform((value) => value ?? []),
   addresses: z.array(posCustomerAddressSchema),
+  household: posHouseholdSchema.nullish(),
 });
 
 const optionalUuid = z.union([z.literal(""), z.uuid()]);
@@ -167,6 +179,15 @@ export const posItemsAddedSchema = z.object({
 });
 export type PosItemsAdded = z.infer<typeof posItemsAddedSchema>;
 
+const editableAddressSchema = z.object({
+  address1: z.string().trim().max(200),
+  address2: z.string().trim().max(200),
+  city: z.string().trim().max(120),
+  state: z.string().trim().max(80),
+  postal_code: z.string().trim().max(20),
+  delivery_instructions: z.string().trim().max(1000),
+});
+
 /** Create or update a customer from the POS (§8 "Create customer + start order"). */
 export const posSaveCustomerSchema = z.object({
   customer_id: optionalUuid.optional().default(""),
@@ -176,14 +197,12 @@ export const posSaveCustomerSchema = z.object({
   email: z.union([z.literal(""), z.email("Enter a valid email address.")]).optional().default(""),
   extra_phone: z.string().trim().max(40).optional().default(""),
   extra_phone_label: z.string().trim().max(40).optional().default(""),
-  address: z.object({
-    address1: z.string().trim().max(200),
-    address2: z.string().trim().max(200),
-    city: z.string().trim().max(120),
-    state: z.string().trim().max(80),
-    postal_code: z.string().trim().max(20),
-    delivery_instructions: z.string().trim().max(1000),
-  }).optional(),
+  address: editableAddressSchema.optional(),
+  address_changes: z.array(z.object({
+    id: z.uuid(),
+    updated_at: z.string(),
+    address: editableAddressSchema.nullable(),
+  })).max(100).optional(),
 });
 
 export const posCustomerOrderSchema = z.object({
