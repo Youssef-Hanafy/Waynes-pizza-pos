@@ -102,7 +102,7 @@ describe("Wayne's household activity on PostgreSQL", () => {
     const oldTwo = await order(phone);
     await retime(oldTwo.id, 40);
     const contact = (await db.admin.query("select public.wayne_customer_hanafy_properties($1) value", [customer.id])).rows[0].value;
-    expect(contact).toMatchObject({ household: null, order_count: 2, last_order_at: null, customer_last_order_at: expect.any(String) });
+    expect(contact).toMatchObject({ household: null, order_count: 2, last_order_at: expect.any(String), customer_last_order_at: expect.any(String) });
     expect(contact.segments).not.toContainEqual(expect.objectContaining({ name: "30-day inactive" }));
   });
 
@@ -134,14 +134,20 @@ describe("Wayne's household activity on PostgreSQL", () => {
       [campaign, customer.id, peer.id])).rows;
     expect(await audience()).toHaveLength(1);
 
-    await order("5085556106");
+    const peerOrder = await order("5085556106");
+    expect(await metrics(customer.id)).toMatchObject({ last_completed_order_at: null });
+    await db.admin.query("update public.orders set status='completed',completed_at=now() where id=$1", [peerOrder.id]);
+    const live = (await db.admin.query("select public.wayne_crm_household_activity(array[$1::uuid]) value", [customer.id])).rows[0].value;
+    expect(live[customer.id]).toMatchObject({ individual_last_order_at: expect.any(String), household: {
+      last_completed_order_at: expect.any(String), order_count: 3,
+    } });
     expect(await current()).toBe(false);
     expect(await audience()).toEqual([]);
     expect(await metrics(peer.id)).toMatchObject({ order_count: 3, days_since_last_order: 0 });
 
     const contact = (await db.admin.query("select public.wayne_customer_hanafy_properties($1) value", [customer.id])).rows[0].value;
-    expect(contact.last_order_at).toBe(contact.household.last_order_at);
-    expect(contact.last_order_at).not.toBe(contact.customer_last_order_at);
+    expect(contact.last_order_at).not.toBe(contact.household.last_order_at);
+    expect(contact.last_order_at).toBe(contact.customer_last_order_at);
     expect(contact.segments).not.toContainEqual(expect.objectContaining({ name: "30-day inactive" }));
 
     await db.admin.query(`insert into public.integration_destinations(id,endpoint_url,signing_secret)

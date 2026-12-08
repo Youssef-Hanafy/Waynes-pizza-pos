@@ -102,6 +102,7 @@ function CustomerDetail({ customer, onEdit, onStartOrder, timeZone }: { customer
       {customer.household ? <>
         <p className="mt-1 text-sm">{householdLabel(customer.household.address)}</p>
         <ActivityMetrics activity={customer.household} date={date} />
+        <p className="mt-3 text-sm text-wayne-muted">Last completed order {customer.household.last_completed_order_at ? date(customer.household.last_completed_order_at) : "—"}</p>
       </> : <p className="mt-1 text-sm text-wayne-muted">No household address on file.</p>}
     </section>
     <section className="rounded-3xl bg-white p-5 shadow-sm">

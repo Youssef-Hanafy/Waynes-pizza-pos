@@ -24,6 +24,7 @@ export const posHouseholdSchema = z.object({
   lifetime_spend_cents: z.number().int(),
   average_order_value_cents: z.number().int(),
   orders_last_30_days: z.number().int(),
+  last_completed_order_at: z.string().nullish(),
 });
 
 export const posCustomerSchema = z.object({
