@@ -29,6 +29,8 @@ describe("Wayne's household activity on PostgreSQL", () => {
     } catch (error) {
       await connection.query("rollback");
       throw error;
+    } finally {
+      await db.disconnect(connection);
     }
   }
 
@@ -42,6 +44,52 @@ describe("Wayne's household activity on PostgreSQL", () => {
   });
   const retime = (orderId: string, days: number) => db.admin.query("update public.orders set placed_at=now()-make_interval(days => $2) where id=$1", [orderId, days]);
   const metrics = async (customerId: string) => (await db.admin.query("select public.wayne_household_metrics($1) value", [customerId])).rows[0].value;
+
+  it("publishes a permanent individual purchase count for first completions", async () => {
+    const phone = "5085556191";
+    const otherPhone = "5085556192";
+    const shared = { ...home, address1: "54 Highland Street" };
+    await save(phone, shared);
+    await save(otherPhone, shared);
+    const first = await order(phone);
+    const cancelled = await order(phone);
+    const testOrder = await order(phone);
+    const other = await order(otherPhone);
+    const markCompleted = (id: string) => db.admin.query(
+      "update public.orders set status='completed', completed_at=now() where id=$1", [id]
+    );
+    const completions = async (id: string) => (await db.admin.query(
+      "select payload #>> '{data,completed_purchase_count}' as count from public.integration_outbox where event_type='order.completed' and payload #>> '{data,order_id}'=$1 order by created_at",
+      [id]
+    )).rows.map(({ count }) => count);
+    await db.admin.query("update public.orders set status='cancelled' where id=$1", [cancelled.id]);
+    await db.admin.query("update public.orders set is_test=true where id=$1", [testOrder.id]);
+    await markCompleted(testOrder.id);
+    await markCompleted(first.id);
+    await markCompleted(other.id);
+    expect(await completions(other.id)).toEqual(["1"]);
+    expect(await completions(testOrder.id)).toEqual([]);
+
+    await db.admin.query("update public.orders set status='placed', completed_at=null where id=$1", [first.id]);
+    const second = await order(phone);
+    await markCompleted(second.id);
+    await markCompleted(first.id);
+    expect(await completions(first.id)).toEqual(["1", null]);
+    expect(await completions(second.id)).toEqual(["2"]);
+
+    const third = await order(phone);
+    const fourth = await order(phone);
+    const register1 = await db.connect();
+    const register2 = await db.connect();
+    const completeAtRegister = (register: typeof register1, id: string) =>
+      register.query("update public.orders set status='completed', completed_at=now() where id=$1", [id]);
+    try {
+      await Promise.all([completeAtRegister(register1, third.id), completeAtRegister(register2, fourth.id)]);
+    } finally {
+      await Promise.all([db.disconnect(register1), db.disconnect(register2)]);
+    }
+    expect([...(await completions(third.id)), ...(await completions(fourth.id))].sort()).toEqual(["3", "4"]);
+  });
 
   it("joins address variants across phone numbers, preserves apartment boundaries, and keeps earlier orders with their address", async () => {
     const firstPhone = "5085556101";
