@@ -27,6 +27,11 @@ import { rewardsConsentText } from "@/lib/wayne/rewards";
 import { useStorefrontBrand } from "@/components/site/storefront-brand";
 import { SAVED_PROMO_STORAGE_KEY } from "@/lib/promotions/member-offers";
 import {
+  promoQuoteResultSchema,
+  totalsWithPromo,
+  type AppliedPromo,
+} from "@/lib/promotions/quote";
+import {
   cardCheckoutResultSchema,
   stripeConfirmResultSchema,
   stripeIntentResultSchema,
@@ -87,6 +92,12 @@ export function CheckoutClient({
   const [details, setDetails] = useState<OrderDetails | null>(null);
   /* A code picked with "Use this code" on the member's offers page. */
   const [promoCode, setPromoCode] = useState("");
+  /* The code the customer applied and what it takes off — shown before paying. */
+  const [appliedPromo, setAppliedPromo] = useState<AppliedPromo | null>(null);
+  const [promoMessage, setPromoMessage] = useState("");
+  const [promoChecking, setPromoChecking] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  const savedPromoCode = useRef("");
   useEffect(() => {
     const savedDetails = readOrderDetails(window.localStorage.getItem(ORDER_DETAILS_STORAGE_KEY));
     let savedPromo = "";
@@ -95,6 +106,7 @@ export function CheckoutClient({
     } catch {
       savedPromo = "";
     }
+    savedPromoCode.current = savedPromo;
     queueMicrotask(() => {
       setDetails(savedDetails);
       setPromoCode(savedPromo);
@@ -115,11 +127,16 @@ export function CheckoutClient({
   const deliveryFee =
     fulfillment === "delivery" ? settings.delivery_fee_cents : 0;
   // The delivery fee is not taxed (owner, 2026-10-11).
-  const tax = Math.round(
-    (subtotal * settings.tax_rate_basis_points) / 10_000,
-  );
-  const total = subtotal + deliveryFee + tax + tipCents;
-  const hasPromoCode = Boolean(promoCode.trim());
+  const normalizedPromo = promoCode.trim().toUpperCase();
+  const promoApplied = Boolean(appliedPromo && appliedPromo.code === normalizedPromo);
+  const promoPending = Boolean(normalizedPromo) && !promoApplied;
+  const { discount_cents: discount, tax_cents: tax, total_cents: total } = totalsWithPromo({
+    subtotal_cents: subtotal,
+    discount_cents: promoApplied && appliedPromo ? appliedPromo.discount_cents : 0,
+    delivery_fee_cents: deliveryFee,
+    tip_cents: tipCents,
+    tax_rate_basis_points: settings.tax_rate_basis_points,
+  });
   const minimum =
     fulfillment === "delivery"
       ? settings.delivery_minimum_cents
@@ -139,10 +156,82 @@ export function CheckoutClient({
     setCardReady(Boolean(next));
   }, []);
 
+  /* Checks the code against this cart on the server (same maths as the order)
+     and shows the savings. Saves nothing — the order re-checks it when placed. */
+  const applyPromo = useCallback(async (rawCode: string, quiet = false) => {
+    const code = rawCode.trim().toUpperCase();
+    if (!code) {
+      setAppliedPromo(null);
+      setPromoMessage("");
+      return false;
+    }
+    const form = formRef.current ? new FormData(formRef.current) : null;
+    setPromoChecking(true);
+    if (!quiet) setPromoMessage("");
+    try {
+      const response = await fetch("/api/promotions/quote", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fulfillment_type: fulfillment,
+          promo_code: code,
+          phone: String(form?.get("phone") ?? ""),
+          sms_opt_in: form?.get("sms_opt_in") === "on",
+          items: cart.map((line) => ({
+            menu_item_id: line.menu_item_id,
+            variant_id: line.variant_id,
+            quantity: line.quantity,
+            special_instructions: "",
+            modifiers: line.modifiers,
+            lists_included: true,
+          })),
+        }),
+      });
+      const parsed = promoQuoteResultSchema.safeParse(await response.json().catch(() => null));
+      if (!parsed.success) {
+        setAppliedPromo(null);
+        setPromoMessage("That code couldn't be checked. Please try again.");
+        return false;
+      }
+      if (!parsed.data.ok) {
+        setAppliedPromo(null);
+        setPromoMessage(parsed.data.message);
+        return false;
+      }
+      setPromoCode(parsed.data.code);
+      setAppliedPromo(parsed.data);
+      setPromoMessage("");
+      return true;
+    } catch {
+      setAppliedPromo(null);
+      setPromoMessage("Connection problem. Check your connection and tap Apply again.");
+      return false;
+    } finally {
+      setPromoChecking(false);
+    }
+  }, [cart, fulfillment]);
+
+  /* A code saved from the member's offers page is applied as soon as the cart loads. */
+  useEffect(() => {
+    const saved = savedPromoCode.current;
+    if (!ready || !cart.length || !saved) return;
+    savedPromoCode.current = "";
+    queueMicrotask(() => void applyPromo(saved));
+  }, [applyPromo, cart.length, ready]);
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending || cartHasUnavailableItems) return;
     setError("");
+    /* Never take payment for a code the customer hasn't seen the savings for:
+       apply it first, show the new total, and let them tap Pay again. */
+    if (promoPending) {
+      const applied = await applyPromo(promoCode);
+      setError(applied
+        ? "Your promo code is applied. Check your new total, then tap Pay again."
+        : "Fix or remove the promo code before placing your order.");
+      return;
+    }
     setPending(true);
     const form = new FormData(event.currentTarget);
     const idempotencyKey =
@@ -159,7 +248,7 @@ export function CheckoutClient({
       sms_opt_in: form.get("sms_opt_in") === "on",
       email_opt_in: form.get("email_opt_in") === "on",
       tip_cents: tipCents,
-      promo_code: promoCode.trim(),
+      promo_code: promoApplied ? normalizedPromo : "",
       special_instructions: String(form.get("special_instructions") ?? ""),
       address: {
         address1: String(form.get("address1") ?? ""),
@@ -352,7 +441,15 @@ export function CheckoutClient({
   return (
     <form
       className="mt-8 grid gap-7 lg:grid-cols-[1fr_22rem]"
+      onBlur={(event) => {
+        // A members-only or personal code is matched to the phone number once it's typed in.
+        const target: EventTarget = event.target;
+        if (!(target instanceof HTMLInputElement)) return;
+        if (target.name === "phone" && appliedPromo?.needs_phone && promoApplied && target.value.replace(/\D/g, "").length >= 10)
+          void applyPromo(appliedPromo.code, true);
+      }}
       onSubmit={submit}
+      ref={formRef}
     >
       <div className="grid gap-6">
         <section className="rounded-2xl border border-wayne-border bg-white p-6">
@@ -518,26 +615,83 @@ export function CheckoutClient({
         </div>
         <div className="mt-5 grid gap-2 text-sm">
           <TotalRow label="Subtotal" value={subtotal} />
+          {promoApplied && appliedPromo ? (
+            <div className="flex justify-between font-bold text-wayne-ok">
+              <span>Promo ({appliedPromo.code})</span>
+              <span>−{formatCents(discount)}</span>
+            </div>
+          ) : null}
           <TotalRow label="Estimated delivery fee" value={deliveryFee} />
           <TotalRow label="Estimated tax" value={tax} />
           <TotalRow label="Tip" value={tipCents} />
-          <TotalRow emphasis label={hasPromoCode ? "Estimated total before promo" : "Estimated total"} value={total} />
+          <TotalRow emphasis label="Total" value={total} />
         </div>
-        <label className="mt-5 grid gap-2 text-sm font-semibold">
-          Promotion code (optional)
-          <input
-            autoCapitalize="characters"
-            autoComplete="off"
-            className="min-h-11 rounded-lg border border-wayne-border px-3 uppercase"
-            disabled={pending}
-            maxLength={40}
-            name="promo_code"
-            onChange={(event) => setPromoCode(event.target.value)}
-            spellCheck={false}
-            value={promoCode}
-          />
-        </label>
-        {hasPromoCode ? <p className="mt-2 text-sm text-wayne-muted">Eligible discounts are applied before payment.</p> : null}
+        <div className="mt-5 grid gap-2 text-sm font-semibold">
+          <label htmlFor="promo_code">Promo code (optional)</label>
+          <div className="flex gap-2">
+            <input
+              autoCapitalize="characters"
+              autoComplete="off"
+              className="min-h-11 min-w-0 flex-1 rounded-lg border border-wayne-border px-3 uppercase"
+              disabled={pending}
+              id="promo_code"
+              maxLength={40}
+              name="promo_code"
+              onChange={(event) => {
+                setPromoCode(event.target.value);
+                setPromoMessage("");
+              }}
+              onKeyDown={(event) => {
+                // Enter applies the code instead of placing the order.
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void applyPromo(promoCode);
+                }
+              }}
+              spellCheck={false}
+              value={promoCode}
+            />
+            {promoApplied ? (
+              <button
+                className="min-h-11 rounded-lg border border-wayne-border px-4 font-bold"
+                disabled={pending}
+                onClick={() => {
+                  setPromoCode("");
+                  setAppliedPromo(null);
+                  setPromoMessage("");
+                  try {
+                    window.localStorage.removeItem(SAVED_PROMO_STORAGE_KEY);
+                  } catch {
+                    // Nothing to clear.
+                  }
+                }}
+                type="button"
+              >
+                Remove
+              </button>
+            ) : (
+              <button
+                className="min-h-11 rounded-lg bg-wayne-ink px-4 font-bold text-white disabled:opacity-50"
+                disabled={pending || promoChecking || !normalizedPromo}
+                onClick={() => void applyPromo(promoCode)}
+                type="button"
+              >
+                {promoChecking ? "Checking…" : "Apply"}
+              </button>
+            )}
+          </div>
+        </div>
+        {promoApplied && appliedPromo ? (
+          <div aria-live="polite" className="mt-2 rounded-lg bg-wayne-ok-soft p-3 text-sm">
+            <strong className="text-wayne-ok">You save {formatCents(discount)}!</strong>
+            {appliedPromo.description ? <span className="block text-wayne-muted">{appliedPromo.description}</span> : null}
+            {appliedPromo.needs_phone ? <span className="block text-wayne-muted">Use the phone number this code was sent to.</span> : null}
+          </div>
+        ) : promoMessage ? (
+          <p aria-live="polite" className="mt-2 rounded-lg bg-wayne-alert-soft p-3 text-sm font-bold text-wayne-alert">{promoMessage}</p>
+        ) : promoPending ? (
+          <p className="mt-2 text-sm text-wayne-muted">Tap Apply to see your savings.</p>
+        ) : null}
         {settings.tips_enabled ? (
           <div className="mt-5">
             <strong className="text-sm">Tip</strong>
@@ -587,6 +741,7 @@ export function CheckoutClient({
           className="mt-5 w-full"
           disabled={
             pending ||
+            promoChecking ||
             !enabled ||
             cartHasUnavailableItems ||
             subtotal < minimum ||
@@ -599,7 +754,7 @@ export function CheckoutClient({
               ? "Charging once…"
               : "Placing once…"
             : paymentConfig
-              ? hasPromoCode ? "Pay and place order" : `Pay ${formatCents(total)} and place order`
+              ? promoPending ? "Apply code to continue" : `Pay ${formatCents(total)} and place order`
               : "Place test order"}
         </Button>
         <Button asChild className="mt-3 w-full" variant="secondary">
