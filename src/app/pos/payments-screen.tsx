@@ -41,18 +41,64 @@ type ReaderHold = z.infer<typeof readerHoldSchema>;
 
 function useTerminals() {
   const [terminals, setTerminals] = useState<Terminal[] | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch("/api/pos/terminal", { cache: "no-store", signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) return;
-        const parsed = terminalSchema.array().safeParse(await response.json());
-        if (!controller.signal.aborted && parsed.success) setTerminals(parsed.data);
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
+  const [setupError, setSetupError] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
+  const retry = useCallback(() => {
+    setSetupError(false);
+    setRetryCount((count) => count + 1);
   }, []);
-  return terminals;
+
+  useEffect(() => {
+    const lifecycle = new AbortController();
+    let inFlight = false;
+    let loaded = false;
+    let retryTimer: number | undefined;
+
+    async function load(retryOnce: boolean) {
+      if (inFlight || loaded || lifecycle.signal.aborted) return;
+      window.clearTimeout(retryTimer);
+      inFlight = true;
+      const request = new AbortController();
+      const cancel = () => request.abort();
+      lifecycle.signal.addEventListener("abort", cancel, { once: true });
+      const timeout = window.setTimeout(cancel, 5_000);
+      try {
+        const response = await fetch("/api/pos/terminal", { cache: "no-store", signal: request.signal });
+        const parsed = terminalSchema.array().safeParse(response.ok ? await response.json() : null);
+        if (lifecycle.signal.aborted) return;
+        if (parsed.success) {
+          loaded = true;
+          setTerminals(parsed.data);
+          setSetupError(false);
+          return;
+        }
+      } catch {
+        if (lifecycle.signal.aborted) return;
+      } finally {
+        inFlight = false;
+        window.clearTimeout(timeout);
+        lifecycle.signal.removeEventListener("abort", cancel);
+      }
+      if (retryOnce && navigator.onLine) retryTimer = window.setTimeout(() => { void load(false); }, 1_000);
+      else {
+        setSetupError(true);
+        logDevice("pos.reader_setup_failed", "The register could not load card reader setup.");
+      }
+    }
+
+    const resume = () => { if (!document.hidden) void load(true); };
+    void load(true);
+    window.addEventListener("online", resume);
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      lifecycle.abort();
+      window.clearTimeout(retryTimer);
+      window.removeEventListener("online", resume);
+      document.removeEventListener("visibilitychange", resume);
+    };
+  }, [retryCount]);
+
+  return { terminals, setupError, retry };
 }
 
 export type Done = { order: OpenOrder; method: "cash" | "card"; changeCents: number; tenderedCents: number | null;
@@ -90,7 +136,7 @@ export function PaymentsScreen({ timeZone, initialOrderId = null, keyedCardConfi
   // A captured pickup can disappear from the open feed before its reader reply
   // or signature save returns. Keep that checkout mounted until it finishes.
   const [activeCheckout, setActiveCheckout] = useState<OpenOrder | null>(null);
-  const terminals = useTerminals();
+  const readerSetup = useTerminals();
   const [shiftId, setShiftId] = useState("");
   const [showPaid, setShowPaid] = useState(false);
   const [done, setDone] = useState<Done | null>(null);
@@ -148,7 +194,7 @@ export function PaymentsScreen({ timeZone, initialOrderId = null, keyedCardConfi
       <section aria-label="Take payment" className="w-full rounded-3xl border border-wayne-border bg-white px-4 py-3 shadow-xl">
         <div className="mb-2 flex justify-end"><Button disabled={activeCheckout !== null} onClick={() => { setFocused(false); setDone(null); }} size="sm" variant="secondary">‹ All payments</Button></div>
         {done ? <PaidSummary done={done} onNext={() => { setDone(null); setFocused(false); }} />
-          : selected ? <PaymentPage keyedCardConfig={keyedCardConfig} key={selected.id} onAddItems={onAddItems ? () => onAddItems(selected) : undefined} onCheckoutLock={setActiveCheckout} onDrawerChanged={loadDrawer} onPaid={finished} onReaderDeferred={leaveReaderPayment} order={selected} shiftId={shiftId} terminals={terminals} />
+          : selected ? <PaymentPage keyedCardConfig={keyedCardConfig} key={selected.id} onAddItems={onAddItems ? () => onAddItems(selected) : undefined} onCheckoutLock={setActiveCheckout} onDrawerChanged={loadDrawer} onPaid={finished} onReaderDeferred={leaveReaderPayment} order={selected} shiftId={shiftId} readerSetup={readerSetup} />
           : <p className="p-6 text-center font-bold text-wayne-muted">Loading the order…</p>}
       </section>
     </div>;
@@ -168,7 +214,7 @@ export function PaymentsScreen({ timeZone, initialOrderId = null, keyedCardConfi
 
     <section aria-label="Take payment" className="rounded-2xl bg-white p-4 shadow-sm lg:min-h-0 lg:overflow-y-auto">
       {done ? <PaidSummary done={done} onNext={() => setDone(null)} />
-        : selected ? <PaymentPage keyedCardConfig={keyedCardConfig} key={selected.id} onAddItems={onAddItems ? () => onAddItems(selected) : undefined} onCheckoutLock={setActiveCheckout} onDrawerChanged={loadDrawer} onPaid={finished} onReaderDeferred={leaveReaderPayment} order={selected} shiftId={shiftId} terminals={terminals} />
+        : selected ? <PaymentPage keyedCardConfig={keyedCardConfig} key={selected.id} onAddItems={onAddItems ? () => onAddItems(selected) : undefined} onCheckoutLock={setActiveCheckout} onDrawerChanged={loadDrawer} onPaid={finished} onReaderDeferred={leaveReaderPayment} order={selected} shiftId={shiftId} readerSetup={readerSetup} />
         : <div className="grid h-full place-items-center p-8 text-center text-wayne-muted"><p className="text-lg font-bold">Choose an order on the left to take payment.</p></div>}
     </section>
   </div>;
@@ -215,7 +261,8 @@ function PaidSummary({ done, onNext }: { done: Done; onNext: () => void }) {
   </div>;
 }
 
-function PaymentPage({ order: openedOrder, shiftId, terminals, onPaid: finishPayment, onDrawerChanged, keyedCardConfig, onPayLater, onAddItems, onCheckoutLock, onReaderDeferred }: { onCheckoutLock?: (order: OpenOrder | null) => void; order: OpenOrder; shiftId: string; terminals: Terminal[] | null; onPaid: (done: Done) => void; onDrawerChanged: () => Promise<void>; keyedCardConfig: KeyedConfig | null; /** Shown when the payment prompt opens right after an order is sent. */ onPayLater?: () => void; /** Back to the menu to add items to this same unpaid order, then one payment for everything (owner, 2026-10-16). */ onAddItems?: () => void; onReaderDeferred?: () => void }) {
+function PaymentPage({ order: openedOrder, shiftId, readerSetup, onPaid: finishPayment, onDrawerChanged, keyedCardConfig, onPayLater, onAddItems, onCheckoutLock, onReaderDeferred }: { onCheckoutLock?: (order: OpenOrder | null) => void; order: OpenOrder; shiftId: string; readerSetup: ReturnType<typeof useTerminals>; onPaid: (done: Done) => void; onDrawerChanged: () => Promise<void>; keyedCardConfig: KeyedConfig | null; /** Shown when the payment prompt opens right after an order is sent. */ onPayLater?: () => void; /** Back to the menu to add items to this same unpaid order, then one payment for everything (owner, 2026-10-16). */ onAddItems?: () => void; onReaderDeferred?: () => void }) {
+  const { terminals, setupError, retry } = readerSetup;
   const [mode, setMode] = useState<Mode>("choose");
   const [error, setError] = useState("");
   // Every message shown here goes to the device log too, so a "couldn't" on the Elo can be read back (owner, 2026-10-28).
@@ -287,7 +334,8 @@ function PaymentPage({ order: openedOrder, shiftId, terminals, onPaid: finishPay
           return;
         }
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "The reader could not be checked.");
+        setError(cause instanceof Error && cause.name !== "TimeoutError"
+          ? cause.message : "The reader status check timed out. Try the reader again.");
         return;
       } finally { setBusy(false); }
     }
@@ -333,10 +381,14 @@ function PaymentPage({ order: openedOrder, shiftId, terminals, onPaid: finishPay
       <div className={`grid grid-cols-2 ${compact ? "mt-2 gap-2" : "mt-5 gap-3"} ${buttonColumns}`}>
         {onAddItems && compact ? <button className="flex min-h-12 items-center justify-center gap-2 rounded-2xl border-2 border-wayne-green bg-white p-2 text-center font-black text-wayne-green transition active:scale-[0.99] disabled:opacity-40" disabled={busy || paymentLocked || tipAsked || mode === "terminal"} onClick={onAddItems} type="button"><span aria-hidden className="text-xl leading-none">＋</span><strong className="text-lg font-black leading-tight">Add items</strong></button> : null}
         {option("cash", "💵", "Cash", isDelivery ? "Paid now, at the counter" : "Change shown")}
-        {option("terminal", "💳", "Card reader", terminals?.length ? "Send payment to the reader" : terminals ? "Run on the separate terminal" : "Reader setup unavailable", !terminals && !order.is_test)}
+        {option("terminal", "💳", "Card reader", terminals?.length ? "Send payment to the reader" : terminals ? "Run on the separate terminal" : setupError ? "Reader setup unavailable" : "Connecting…", !terminals && !order.is_test)}
         {option("keyed", "⌨️", "Key in card", isDelivery ? (keyedCardConfig || order.is_test ? keyedCardConfig?.provider === "payarc" ? "Phone order · add tip before payment" : `Phone order · add tip now or at cash-out${order.is_test ? " (test)" : ""}` : "Payment setup needed") : order.is_test ? "Test card" : keyedCardConfig ? "Card over the phone" : "Payment setup needed", !keyedCardConfig && !order.is_test)}
         {onPayLater ? <button className={`flex items-center justify-center rounded-2xl border-2 border-dashed border-wayne-border-strong bg-white p-2 text-center transition hover:border-wayne-green disabled:opacity-40 ${compact ? "min-h-12 gap-2" : "min-h-24 flex-col"}`} disabled={busy || paymentLocked} onClick={onPayLater} type="button"><span aria-hidden className={`${compact ? "text-xl" : "text-2xl"} leading-none`}>{isDelivery ? "🚗" : "⏱"}</span><strong className={`${compact ? "" : "mt-1 "}text-lg font-black leading-tight`}>{isDelivery ? "Cash at the door" : "Pay later"}</strong>{compact ? null : <span className="text-xs font-bold text-wayne-muted">{isDelivery ? "Driver collects · cash out in Deliveries" : "At pickup / the door"}</span>}</button> : null}
       </div>
+      {setupError && !order.is_test ? <div className="mt-2 flex flex-wrap items-center gap-2" role="status">
+        <span className="text-sm font-bold text-wayne-muted">Card reader setup could not load.</span>
+        <Button disabled={busy || paymentLocked} onClick={retry} size="sm" type="button" variant="secondary">Retry card reader</Button>
+      </div> : null}
       {error ? <p className={`${compact ? "mt-2 p-2" : "mt-4 p-3"} rounded-xl bg-wayne-alert-soft font-bold text-wayne-alert`} role="alert">{error}</p> : null}
       {mode === "cash" ? <CashTender key={paymentIndex} busy={busy} due={due} onDrawerChanged={onDrawerChanged} onError={setError} onPaid={onPaid} order={order} setBusy={setBusy} shiftId={shiftId} /> : null}
       {(mode === "terminal" || mode === "keyed") && !cardPayment ? <AmountKeypad key={`${mode}-${paymentIndex}`} busy={busy} cash={false} due={due} initialAmount={pax ? due : undefined} onPay={(amountCents) => { void startCardPayment(amountCents); }} /> : null}
@@ -357,7 +409,7 @@ function PaymentPage({ order: openedOrder, shiftId, terminals, onPaid: finishPay
  * leaves the order unpaid; it is in Payments whenever the customer pays.
  */
 export function PaymentPrompt({ order, keyedCardConfig, onPayLater, onFinished, onAddItems }: { order: OpenOrder; keyedCardConfig: KeyedConfig | null; onPayLater: () => void; /** Paid: straight back to taking orders, no "Next order" screen (owner, 2026-10-19). */ onFinished: (done: Done) => void; onAddItems?: () => void }) {
-  const terminals = useTerminals();
+  const readerSetup = useTerminals();
   const [shiftId, setShiftId] = useState("");
   const mounted = useRef(true);
 
@@ -375,7 +427,7 @@ export function PaymentPrompt({ order, keyedCardConfig, onPayLater, onFinished, 
     return () => { mounted.current = false; window.clearTimeout(first); };
   }, [loadDrawer]);
 
-  return <PaymentPage keyedCardConfig={keyedCardConfig} onAddItems={onAddItems} onDrawerChanged={loadDrawer} onPaid={onFinished} onPayLater={onPayLater} order={order} shiftId={shiftId} terminals={terminals} />;
+  return <PaymentPage keyedCardConfig={keyedCardConfig} onAddItems={onAddItems} onDrawerChanged={loadDrawer} onPaid={onFinished} onPayLater={onPayLater} order={order} shiftId={shiftId} readerSetup={readerSetup} />;
 }
 
 type TenderProps = { onLock?: (locked: boolean) => void; amountCents?: number; order: OpenOrder; busy: boolean; setBusy: (value: boolean) => void; onError: (message: string) => void; onPaid: (done: Done) => void };

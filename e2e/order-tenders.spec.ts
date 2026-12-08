@@ -233,6 +233,7 @@ for (const { tipCents, timeoutRestart } of [
   const totalLabel = `$${(totalCents / 100).toFixed(2)}`;
   let readerState: "pending" | "captured" | "voided" = "pending";
   let reconciling = false;
+  let setupRequests = 0;
   const sales: Array<Record<string, unknown>> = [];
   let finishTipSave: () => void = () => {};
   const tipSaveGate = new Promise<void>((resolve) => { finishTipSave = resolve; });
@@ -256,6 +257,9 @@ for (const { tipCents, timeoutRestart } of [
   });
   await page.route("**/api/pos/terminal", async (route) => {
     if (route.request().method() === "GET") {
+      setupRequests++;
+      const setupFailures = tipCents ? 2 : timeoutRestart ? 0 : 1;
+      if (setupRequests <= setupFailures) return route.fulfill({ status: 503, json: { error: "Temporary reader setup failure" } });
       return route.fulfill({ json: [{ id: readerId, label: "PAX A35", payarc_connect: true }] });
     }
     const payload = route.request().postDataJSON();
@@ -302,7 +306,15 @@ for (const { tipCents, timeoutRestart } of [
   await expect(startCover).toBeVisible();
   await tablet.mouse.click(10, 10);
   await expect(startCover).toBeHidden();
-  await page.getByRole("button", { name: /^Card reader/ }).click();
+  const reader = page.getByRole("button", { name: /^Card reader/ });
+  if (tipCents) {
+    await expect(reader).toBeDisabled();
+    expect(sales).toHaveLength(0);
+    await page.getByRole("button", { name: "Retry card reader" }).click();
+  }
+  await expect(reader).toBeEnabled();
+  expect(setupRequests).toBe(tipCents ? 3 : timeoutRestart ? 1 : 2);
+  await reader.click();
   await page.getByRole("button", { name: "Pay $30.00", exact: true }).click();
   await expect(tablet.getByText("Add a tip?")).toBeVisible();
   expect(sales).toHaveLength(0);
