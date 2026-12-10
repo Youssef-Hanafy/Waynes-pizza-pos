@@ -74,7 +74,7 @@ beforeEach(() => {
 });
 
 describe("lost answer on a keyed card: resume the SAME approval", () => {
-  it("an abandoned open card (older than the register's wait) is continued: same payment, same PaymentIntent, no new one", async () => {
+  it("an open card is continued: same payment, same PaymentIntent, no new one", async () => {
     open = openPayment(60);
     const response = await retry(3500);
     expect(response.status).toBe(200);
@@ -88,12 +88,12 @@ describe("lost answer on a keyed card: resume the SAME approval", () => {
     expect(await (await retry(3500)).json()).toMatchObject({ payment_id: openId, payment_status: "authorized" });
   });
 
-  it("a card another register opened moments ago is NOT taken over", async () => {
+  it("the same intent can be read immediately without creating a new charge", async () => {
     open = openPayment(5);
     const response = await retry(3500);
-    expect(response.status).toBe(409);
-    expect((await response.json()).error).toMatch(/already in progress/);
-    expect(stripe.getOnlinePaymentIntent).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ payment_id: openId, resumed: true });
+    expect(stripe.createOnlinePaymentIntent).not.toHaveBeenCalled();
   });
 
   it("a retry for a different amount is refused — the open card keeps its amount", async () => {
@@ -105,12 +105,12 @@ describe("lost answer on a keyed card: resume the SAME approval", () => {
     expect(stripe.getOnlinePaymentIntent).not.toHaveBeenCalled();
   });
 
-  it("an open card whose Stripe id was never saved is re-asked with its ORIGINAL idempotency key (Stripe returns the same intent)", async () => {
+  it("an open Stripe card with no provider identity offers another tender without opening a new intent", async () => {
     open = openPayment(60, { provider_payment_id: null });
     const response = await retry(3500);
-    expect(response.status).toBe(200);
-    expect(stripe.createOnlinePaymentIntent).toHaveBeenCalledWith(expect.objectContaining({ idempotencyKey: `pos-keyed-card-${orderId}-first0000001`, amountCents: 3500, tipCents: 500, paymentId: openId }));
-    expect(updates[0]).toMatchObject({ provider_payment_id: "pi_recreated", metadata: { tip_included_cents: 500 } });
+    expect(response.status).toBe(409);
+    expect((await response.json()).error).toMatch(/another way to pay/);
+    expect(stripe.createOnlinePaymentIntent).not.toHaveBeenCalled();
   });
 
   it("a Stripe intent whose amount differs from the payment is never resumed", async () => {

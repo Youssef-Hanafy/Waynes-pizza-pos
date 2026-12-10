@@ -57,13 +57,22 @@ export async function POST(request: Request) {
   const { data: beginData, error: beginError } = await userClient.rpc("wayne_begin_payment", {
     payload: { ...(parsed.data.amount_cents !== undefined ? { amount_cents: parsed.data.amount_cents } : {}), order_id: parsed.data.order_id, idempotency_key: parsed.data.idempotency_key, entry: "pos_keyed_card", method: "card" },
   });
-  if (beginError?.code === "40001") {
-    // A keyed card already open on this order. If its register lost the answer and gave up, carry
-    // on with THAT approval (same payment, same Stripe PaymentIntent, same amount) instead of
-    // leaving the order unpayable. A PaymentIntent can only ever be approved once.
-    const resumed = await resumeAbandonedKeyedCard({ service, orderId: order.id, expected, provider: resolved.value.provider, workspaceName: access.workspace_name ?? "Store", delivery: parsed.data.amount_cents === undefined && order.fulfillment_type === "delivery" });
-    if (resumed) return resumed;
-    return Response.json({ error: "A payment is already in progress for this order." }, { status: 409 });
+  if (beginError?.code === "PWA01" || beginError?.code === "40001") {
+    const { data: existing } = await service.from("payments")
+      .select("id, provider_payment_id, amount_cents, metadata, idempotency_key")
+      .eq("order_id", order.id).eq("status", "pending").eq("provider", "stripe").eq("metadata->>entry", "pos_keyed_card")
+      .order("created_at", { ascending: false }).limit(1).maybeSingle();
+    if (existing?.metadata?.entry === "pos_keyed_card" && existing.provider_payment_id &&
+      (expected === undefined || existing.amount_cents === expected)) {
+      try {
+        const intent = await resolved.value.provider.getOnlinePaymentIntent(existing.provider_payment_id);
+        if (intent.amountCents === existing.amount_cents) {
+          return Response.json({ payment_id: existing.id, client_secret: intent.clientSecret, resumed: true,
+            payment_status: intent.status }, { headers: { "Cache-Control": "no-store" } });
+        }
+      } catch { /* the earlier attempt remains independently checkable */ }
+    }
+    return Response.json({ error: "Check the earlier payment warning or use another way to pay." }, { status: 409 });
   }
   if (beginError || !beginData) return Response.json({ error: "The card payment could not be opened." }, { status: 400 });
   const begun = beginData as { payment_id: string; duplicate: boolean; amount_cents: number; order_number: string };
@@ -80,7 +89,7 @@ export async function POST(request: Request) {
       intent = await resolved.value.provider.getOnlinePaymentIntent(payment.provider_payment_id);
     } else {
       const delivery = parsed.data.amount_cents === undefined && order.fulfillment_type === "delivery";
-      // The payment row is now open, so the tip is locked (wayne_pos_set_tip refuses while it is pending): read what this approval holds.
+      // Validate the amount and tip against the snapshot being prepared.
       const { data: locked } = await service.from("orders").select("total_cents, tip_cents").eq("id", order.id).maybeSingle();
       const firstPayment = locked ? locked.total_cents === begun.amount_cents : false;
       const tipIncluded = firstPayment ? Math.max(0, locked?.tip_cents ?? 0) : 0;
@@ -128,43 +137,6 @@ async function createKeyedIntent(input: { service: Service; provider: Provider; 
   const { error } = await service.from("payments").update({ provider_payment_id: intent.providerPaymentId, provider_status: intent.providerStatus, metadata }).eq("id", input.paymentId);
   if (error) throw new PaymentProviderError("The payment could not be prepared. Please try again.", "DATABASE", true);
   return intent;
-}
-
-/** Longer than the register waits for this route (15 s): an open keyed card older than this was given up on. */
-const ABANDONED_KEYED_CARD_MS = 20_000;
-
-/**
- * Verification fix (2026-10-31): a keyed card whose answer was lost left a 'pending' payment that
- * blocked every later payment on the order ("A payment is already in progress") — cash included.
- * The register's retry now continues that same payment instead.  Only a keyed card, only once its
- * register has given up (older than ABANDONED_KEYED_CARD_MS, so a second register can't grab a card
- * still being typed), and only for the amount the retrying cashier sees.
- */
-async function resumeAbandonedKeyedCard(input: { service: Service; orderId: string; expected: number | undefined; provider: Provider; workspaceName: string; delivery: boolean }): Promise<Response | null> {
-  const { service } = input;
-  const { data: open } = await service.from("payments")
-    .select("id, provider_payment_id, amount_cents, created_at, metadata, idempotency_key, order:orders!inner(order_number, total_cents, tip_cents)")
-    .eq("order_id", input.orderId).eq("status", "pending").eq("method", "card").eq("provider", "stripe")
-    .order("created_at", { ascending: false }).limit(1).maybeSingle();
-  if (!open || (open.metadata as Record<string, unknown> | null)?.entry !== "pos_keyed_card") return null;
-  if (Date.now() - Date.parse(open.created_at as string) < ABANDONED_KEYED_CARD_MS) return null;
-  if (input.expected !== undefined && open.amount_cents !== input.expected) {
-    return Response.json({ error: `A card for ${dollars(open.amount_cents)} is still open on this order. Check the card in Payments before trying a different amount; do not key the card in again.`, code: "OPEN_PAYMENT", amount_cents: open.amount_cents }, { status: 409 });
-  }
-  const order = open.order as unknown as { order_number: string; total_cents: number; tip_cents: number };
-  try {
-    const intent = open.provider_payment_id
-      ? await input.provider.getOnlinePaymentIntent(open.provider_payment_id)
-      : await createKeyedIntent({
-        service, provider: input.provider, paymentId: open.id, idempotencyKey: open.idempotency_key as string, orderNumber: order.order_number,
-        amountCents: open.amount_cents, tipIncluded: order.total_cents === open.amount_cents ? Math.max(0, order.tip_cents) : 0, delivery: input.delivery, workspaceName: input.workspaceName,
-      });
-    if (intent.amountCents !== null && intent.amountCents !== undefined && intent.amountCents !== open.amount_cents) return null;
-    return Response.json({ payment_id: open.id, client_secret: intent.clientSecret, resumed: true, payment_status: intent.status === "captured" ? "captured" : intent.status === "authorized" ? "authorized" : "pending" }, { headers: { "Cache-Control": "no-store" } });
-  } catch (cause) {
-    logger.error("pos.keyed_card_resume_failed", cause, { order_id: input.orderId, payment_id: open.id });
-    return null;
-  }
 }
 
 /** The order changed since the screen showed it: say what it comes to now. Nothing was charged. */

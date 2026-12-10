@@ -60,7 +60,11 @@ describe("changing the real order fulfillment", () => {
     expect((await db.admin.query("select fulfillment_type from public.orders where id=$1",[id])).rows[0].fulfillment_type).toBe("pickup");
   });
   it("rejects stale order totals", async () => { const id=await order(); await expect(change(id,body("delivery","pickup",1))).rejects.toThrow("another screen"); });
-  it("never changes a pending card payment", async () => { const id=await order(); await payment(id,"pending"); await expect(change(id,body())).rejects.toThrow("payment is in progress"); });
+  it("edits fulfillment without altering a pending card attempt", async () => {
+    const id=await order(); await payment(id,"pending");
+    expect(await change(id,body())).toMatchObject({ fulfillment_type: "delivery" });
+    expect((await db.admin.query("select status from public.payments where order_id=$1", [id])).rows[0].status).toBe("pending");
+  });
   it("does not silently change an existing card approval", async () => { const id=await order(); await payment(id,"authorized"); await expect(change(id,body())).rejects.toThrow("Void its approval"); });
   it("releases an uncollected assigned driver when switching to pickup", async () => {
     const id=await order("delivery");

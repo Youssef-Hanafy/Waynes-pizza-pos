@@ -5,6 +5,7 @@ export type PayarcCharge = {
   id?: string; status?: string; amount?: number | string; amount_captured?: number | string;
   captured?: number | boolean; failure_code?: string | null; failure_message?: string | null;
   statement_description?: string;
+  currency?: string;
   tip_amount?: number | string;
   card?: { data?: { id?: string; customer_id?: string | null; brand?: string; last4digit?: string } };
   refund?: { data?: PayarcRefund[] };
@@ -16,7 +17,8 @@ const cents = (value: unknown) => (typeof value === "number" || typeof value ===
 export function mapPayarcCharge(charge: PayarcCharge): ProviderPayment {
   const state = charge.status?.toLowerCase() ?? "unknown";
   const captured = charge.captured === 1 || charge.captured === true;
-  const status = ["voided", "void"].includes(state) ? "voided"
+  const status = charge.currency && charge.currency.toLowerCase() !== "usd" ? "pending"
+    : ["voided", "void"].includes(state) ? "voided"
     : ["declined", "failed", "failure"].includes(state) ? "failed"
     : ["submitted_for_settlement", "settled", "captured", "refunded", "partially_refunded"].includes(state) && captured ? "captured"
     : ["authorized", "authorised"].includes(state) && !captured ? "authorized" : "pending";
@@ -69,12 +71,12 @@ function mapRefund(refund: PayarcRefund): ProviderRefund {
 }
 
 export function createPayarcProvider(config: { apiToken: string; environment: "sandbox" | "production" }): PaymentProvider {
-  async function call<T>(path: string, method: "GET" | "POST" = "GET", body?: Record<string, unknown>, key?: string, responseOptional = false): Promise<T> {
+  async function call<T>(path: string, method: "GET" | "POST" = "GET", body?: Record<string, unknown>, key?: string, responseOptional = false, timeout = 20_000): Promise<T> {
     let response: Response;
     try {
       response = await fetch(`${payarcApiBase(config.environment)}${path}`, {
         method, headers: { Authorization: `Bearer ${config.apiToken}`, Accept: "application/json", "Content-Type": "application/json", ...(key ? { "Idempotency-Key": key } : {}) },
-        ...(body ? { body: JSON.stringify(body) } : {}), cache: "no-store", signal: AbortSignal.timeout(20_000),
+        ...(body ? { body: JSON.stringify(body) } : {}), cache: "no-store", signal: AbortSignal.timeout(timeout),
       });
     } catch { throw new PaymentProviderError("Payarc did not answer. Check this payment before charging again.", "NETWORK", true); }
     const data: unknown = await response.json().catch(() => null);
@@ -96,6 +98,24 @@ export function createPayarcProvider(config: { apiToken: string; environment: "s
         .catch(finalChargeRefusal);
       if (!charge.id) throw new PaymentProviderError("Payarc returned no charge ID. Check Payarc before paying again.", "INVALID_RESPONSE", true);
       return mapPayarcCharge(charge);
+    },
+    async findPaymentByReference(reference) {
+      if (!/^WAYNES [a-f0-9]{18}$/.test(reference)) return null;
+      // Payarc documents pagination, but no server-side statement descriptor filter.
+      // A miss in this bounded scan is inconclusive. Webhooks can still bind the charge.
+      for (let page = 1; page <= 3; page++) {
+        const charges = await call<PayarcCharge[]>(`/charges?limit=25&page=${page}`, "GET", undefined, undefined, false, 6_000);
+        if (!Array.isArray(charges)) throw new PaymentProviderError("Payarc payment history could not be read.", "INVALID_RESPONSE", true);
+        const matches = charges.filter((charge) => charge.statement_description === reference && charge.id);
+        if (matches.length > 1) throw new PaymentProviderError("Payarc returned conflicting payments.", "PAYMENT_IDENTITY", true);
+        if (matches[0]?.id) {
+          const charge = await readCharge(matches[0].id);
+          if (charge.id !== matches[0].id || charge.statement_description !== reference) throw new PaymentProviderError("The recovered charge did not match.", "PAYMENT_IDENTITY", true);
+          return mapPayarcCharge(charge);
+        }
+        if (charges.length < 25) break;
+      }
+      return null;
     },
     async createAdditionalPayment({ originalProviderPaymentId, amountCents, idempotencyKey, referenceId }) {
       const original = await readCharge(originalProviderPaymentId);

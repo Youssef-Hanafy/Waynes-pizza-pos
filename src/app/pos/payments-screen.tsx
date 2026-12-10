@@ -20,7 +20,7 @@ import { customerScreenRecentlyOnline, showOnCustomerScreen, useCustomerScreen }
 import { CustomerSignStep, CustomerTipStep, thankCustomer } from "./customer-steps";
 import { tipRoute, type TipRoute } from "@/lib/pos/checkout-steps";
 import { parseTipDollars, parseTipPercent, tipCentsFor } from "@/lib/pos/delivery-tip";
-import { beginCriticalWork } from "@/lib/pos/update-activity";
+import { usePaymentRecovery } from "./use-payment-recovery";
 
 const terminalSchema = z.object({ id: z.uuid(), label: z.string(), payarc_connect: z.literal(true).optional() });
 type Terminal = z.infer<typeof terminalSchema>;
@@ -29,15 +29,9 @@ const readerPaymentSchema = z.object({
   payment_id: z.uuid().optional(),
   amount_cents: z.number().int().positive().optional(),
   reason: z.string().optional(),
-  reconciling: z.boolean().optional(),
-  retry_reader: z.boolean().optional(),
+  resolved_payment_ids: z.array(z.uuid()).optional(),
+  reader_ready: z.boolean().optional(),
 });
-
-const readerHoldSchema = z.object({
-  payment_id: z.uuid(), order_id: z.uuid(), daily_number: z.number().int().nullable(),
-  amount_cents: z.number().int().positive(), can_release: z.boolean(),
-});
-type ReaderHold = z.infer<typeof readerHoldSchema>;
 
 function useTerminals() {
   const [terminals, setTerminals] = useState<Terminal[] | null>(null);
@@ -176,14 +170,8 @@ export function PaymentsScreen({ timeZone, initialOrderId = null, keyedCardConfi
     void load();
   }
 
-  function leaveReaderPayment() {
-    setActiveCheckout(null);
-    setSelectedId(null);
-    setFocused(false);
-  }
-
   const row = (order: OpenOrder) => <li key={order.id}>
-    <button aria-current={order.id === selectedId ? "true" : undefined} className={`flex min-h-16 w-full items-center justify-between gap-3 rounded-xl border-2 p-3 text-left transition ${order.id === selectedId ? "border-wayne-green bg-wayne-ok-soft" : "border-wayne-border bg-white hover:border-wayne-border-strong"}`} disabled={activeCheckout !== null} onClick={() => { setSelectedId(order.id); setDone(null); }} type="button">
+    <button aria-current={order.id === selectedId ? "true" : undefined} className={`flex min-h-16 w-full items-center justify-between gap-3 rounded-xl border-2 p-3 text-left transition ${order.id === selectedId ? "border-wayne-green bg-wayne-ok-soft" : "border-wayne-border bg-white hover:border-wayne-border-strong"}`} onClick={() => { setSelectedId(order.id); setDone(null); }} type="button">
       <span className="min-w-0"><strong className="block text-lg">{ticketLabel(order)} · {order.customer_name || "Walk-in"}</strong><span className="block text-sm capitalize text-wayne-muted">{order.fulfillment_type} · {order.source} · {time(order.placed_at)} · {statusLabels[order.status] ?? order.status}</span></span>
       <span className="text-right"><strong className="block text-xl">{formatCents(order.payment_status === "paid" ? order.total_cents : Math.max(0, order.total_cents - order.paid_cents))}</strong><span className={`text-xs font-black uppercase ${order.payment_status === "paid" ? "text-wayne-ok" : "text-wayne-red"}`}>{order.payment_status === "paid" ? `Paid · ${order.payment_method}` : order.paid_cents > 0 ? `Still owed · ${formatCents(order.paid_cents)} paid` : "Unpaid"}</span></span>
     </button>
@@ -192,9 +180,9 @@ export function PaymentsScreen({ timeZone, initialOrderId = null, keyedCardConfi
   if (focused && (done || selected || !loaded)) {
     return <div className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto bg-wayne-cream-deep p-2">
       <section aria-label="Take payment" className="w-full rounded-3xl border border-wayne-border bg-white px-4 py-3 shadow-xl">
-        <div className="mb-2 flex justify-end"><Button disabled={activeCheckout !== null} onClick={() => { setFocused(false); setDone(null); }} size="sm" variant="secondary">‹ All payments</Button></div>
+        <div className="mb-2 flex justify-end"><Button onClick={() => { setFocused(false); setDone(null); }} size="sm" variant="secondary">‹ All payments</Button></div>
         {done ? <PaidSummary done={done} onNext={() => { setDone(null); setFocused(false); }} />
-          : selected ? <PaymentPage keyedCardConfig={keyedCardConfig} key={selected.id} onAddItems={onAddItems ? () => onAddItems(selected) : undefined} onCheckoutLock={setActiveCheckout} onDrawerChanged={loadDrawer} onPaid={finished} onReaderDeferred={leaveReaderPayment} order={selected} shiftId={shiftId} readerSetup={readerSetup} />
+          : selected ? <PaymentPage keyedCardConfig={keyedCardConfig} key={selected.id} onAddItems={onAddItems ? () => onAddItems(selected) : undefined} onCheckoutLock={setActiveCheckout} onDrawerChanged={loadDrawer} onPaid={finished} order={selected} shiftId={shiftId} readerSetup={readerSetup} />
           : <p className="p-6 text-center font-bold text-wayne-muted">Loading the order…</p>}
       </section>
     </div>;
@@ -214,7 +202,7 @@ export function PaymentsScreen({ timeZone, initialOrderId = null, keyedCardConfi
 
     <section aria-label="Take payment" className="rounded-2xl bg-white p-4 shadow-sm lg:min-h-0 lg:overflow-y-auto">
       {done ? <PaidSummary done={done} onNext={() => setDone(null)} />
-        : selected ? <PaymentPage keyedCardConfig={keyedCardConfig} key={selected.id} onAddItems={onAddItems ? () => onAddItems(selected) : undefined} onCheckoutLock={setActiveCheckout} onDrawerChanged={loadDrawer} onPaid={finished} onReaderDeferred={leaveReaderPayment} order={selected} shiftId={shiftId} readerSetup={readerSetup} />
+        : selected ? <PaymentPage keyedCardConfig={keyedCardConfig} key={selected.id} onAddItems={onAddItems ? () => onAddItems(selected) : undefined} onCheckoutLock={setActiveCheckout} onDrawerChanged={loadDrawer} onPaid={finished} order={selected} shiftId={shiftId} readerSetup={readerSetup} />
         : <div className="grid h-full place-items-center p-8 text-center text-wayne-muted"><p className="text-lg font-bold">Choose an order on the left to take payment.</p></div>}
     </section>
   </div>;
@@ -261,9 +249,12 @@ function PaidSummary({ done, onNext }: { done: Done; onNext: () => void }) {
   </div>;
 }
 
-function PaymentPage({ order: openedOrder, shiftId, readerSetup, onPaid: finishPayment, onDrawerChanged, keyedCardConfig, onPayLater, onAddItems, onCheckoutLock, onReaderDeferred }: { onCheckoutLock?: (order: OpenOrder | null) => void; order: OpenOrder; shiftId: string; readerSetup: ReturnType<typeof useTerminals>; onPaid: (done: Done) => void; onDrawerChanged: () => Promise<void>; keyedCardConfig: KeyedConfig | null; /** Shown when the payment prompt opens right after an order is sent. */ onPayLater?: () => void; /** Back to the menu to add items to this same unpaid order, then one payment for everything (owner, 2026-10-16). */ onAddItems?: () => void; onReaderDeferred?: () => void }) {
-  const { terminals, setupError, retry } = readerSetup;
+function PaymentPage({ order: openedOrder, shiftId, readerSetup, onCheckoutLock, onPaid: finishPayment, onDrawerChanged, keyedCardConfig, onPayLater, onAddItems }: { order: OpenOrder; shiftId: string; readerSetup: ReturnType<typeof useTerminals>; onCheckoutLock?: (order: OpenOrder | null) => void; onPaid: (done: Done) => void; onDrawerChanged: () => Promise<void>; keyedCardConfig: KeyedConfig | null; /** Shown when the payment prompt opens right after an order is sent. */ onPayLater?: () => void; /** Back to the menu to add items to this same unpaid order, then one payment for everything (owner, 2026-10-16). */ onAddItems?: () => void }) {
+  const { terminals, setupError: issue, retry } = readerSetup;
+  useEffect(() => { onCheckoutLock?.(openedOrder); return () => onCheckoutLock?.(null); }, [openedOrder, onCheckoutLock]);
   const [mode, setMode] = useState<Mode>("choose");
+  const tenderSequence = useRef(0);
+  useEffect(() => () => { tenderSequence.current++; }, []);
   const [error, setError] = useState("");
   // Every message shown here goes to the device log too, so a "couldn't" on the Elo can be read back (owner, 2026-10-28).
   useEffect(() => { if (error) logDevice("pos.error_shown", error, { screen: "payments", order: openedOrder.order_number, daily: openedOrder.daily_number ?? null }); }, [error, openedOrder.order_number, openedOrder.daily_number]);
@@ -275,11 +266,8 @@ function PaymentPage({ order: openedOrder, shiftId, readerSetup, onPaid: finishP
   const [cardPayment, setCardPayment] = useState<{ amountCents: number; partial: boolean; resumeId?: string } | null>(null);
   const [paymentIndex, setPaymentIndex] = useState(0);
   const [paymentNote, setPaymentNote] = useState("");
-  const [paymentLocked, setPaymentLocked] = useState(false);
-  const lockPayment = useCallback((locked: boolean) => {
-    setPaymentLocked(locked);
-    onCheckoutLock?.(locked ? openedOrder : null);
-  }, [onCheckoutLock, openedOrder]);
+  const recovery = usePaymentRecovery(openedOrder.id, Boolean(openedOrder.is_test));
+  const refreshRecovery = recovery.refresh;
   const [order, setOrder] = useState<OpenOrder>(() => paidBefore ? { ...openedOrder, total_cents: openedOrder.total_cents - paidBefore } : openedOrder);
   const [tipAsked, setTipAsked] = useState(false);
   // Chosen once, when Card reader is tapped (owner, 2026-10-29): a connection blip can't skip an unanswered tip, and a card already sent to the reader isn't swapped back.
@@ -291,59 +279,37 @@ function PaymentPage({ order: openedOrder, shiftId, readerSetup, onPaid: finishP
   const tipDone = useCallback((next: OpenOrder) => { setOrder(next); setTipAsked(true); }, []);
   const onPaid = useCallback((done: Done) => {
     wakePrintStation();
+    void refreshRecovery();
     const remaining = order.total_cents - done.order.total_cents;
     if (remaining > 0) {
-      lockPayment(false);
       setPaidBefore((paid) => paid + done.order.total_cents);
       setOrder((current) => ({ ...current, total_cents: remaining, paid_cents: current.paid_cents + done.order.total_cents, payment_status: "unpaid" }));
       setPaymentNote(`${formatCents(done.order.total_cents)} ${done.method === "cash" ? "cash recorded" : "card approved"}${done.method === "cash" ? ` · change ${formatCents(done.changeCents)}` : ""}. ${formatCents(remaining)} remaining.`);
       setCardPayment(null); setPaymentIndex((index) => index + 1); setTipRouteTaken("card");
       return;
     }
-    if (done.method === "card" && !done.held && (screen.screenOnline || customerScreenRecentlyOnline())) {
-      lockPayment(true);
-      setSigning(done);
-      return;
-    }
-    lockPayment(false);
+    if (done.method === "card" && !done.held && (screen.screenOnline || customerScreenRecentlyOnline())) { setSigning(done); return; }
     if (!done.held) thankCustomer(done.method === "cash" ? done.changeCents : null);
     finishPayment(done);
-  }, [finishPayment, lockPayment, screen.screenOnline, order.total_cents]);
+  }, [finishPayment, screen.screenOnline, order.total_cents, refreshRecovery]);
   const signed = useCallback(() => { if (signing) finishPayment(signing); }, [finishPayment, signing]);
   const due = order.total_cents;
   const partialCard = cardPayment?.partial ?? false;
-  const paymentOrder = partialCard ? { ...order, total_cents: cardPayment!.amountCents } : order;
-  const cardProps = { ...(partialCard ? { amountCents: cardPayment!.amountCents } : {}), onLock: lockPayment };
+  const paymentOrder = partialCard || cardPayment?.resumeId ? { ...order, total_cents: cardPayment!.amountCents } : order;
+  const cardProps = partialCard ? { amountCents: cardPayment!.amountCents } : {};
   const shownDue = due;
   const pax = mode === "terminal" && !order.is_test ? terminals?.find((terminal) => terminal.payarc_connect) : null;
 
-  async function startCardPayment(amountCents: number) {
-    if (pax) {
-      setBusy(true); setError("");
-      try {
-        const response = await fetch("/api/pos/terminal", {
-          method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(10_000),
-          body: JSON.stringify({ action: "resume", order_id: order.id, terminal_id: pax.id, idempotency_key: uuid() }),
-        });
-        if (!response.ok) throw new Error(await readError(response, "The reader could not be checked."));
-        const existing = readerPaymentSchema.parse(await response.json());
-        if (existing.state === "pending" && existing.payment_id && existing.amount_cents) {
-          setTipRouteTaken("card");
-          setCardPayment({ amountCents: existing.amount_cents, partial: existing.amount_cents < due, resumeId: existing.payment_id });
-          lockPayment(true);
-          return;
-        }
-      } catch (cause) {
-        setError(cause instanceof Error && cause.name !== "TimeoutError"
-          ? cause.message : "The reader status check timed out. Try the reader again.");
-        return;
-      } finally { setBusy(false); }
-    }
+  function startCardPayment(amountCents: number) {
     setCardPayment({ amountCents, partial: amountCents < due });
     setTipRouteTaken(tipRoute({ screenOnline: Boolean(pax) || screen.screenOnline, recentlyOnline: customerScreenRecentlyOnline(), tipAsked, paidBefore: amountCents < due ? 1 : paidBefore, current: null }));
   }
 
-  if (signing) return <CustomerSignStep onFinished={signed} order={signing.order} tipCents={Math.max(0, signing.order.total_cents - (openedOrder.total_cents - paidBefore))} />;
+  const reportTenderError = useCallback((message: string) => {
+    setError(message);
+    if (message) void refreshRecovery();
+  }, [refreshRecovery]);
+  if (signing) return <><Button onClick={signed} size="sm" variant="secondary">Next order</Button><CustomerSignStep onFinished={signed} order={signing.order} tipCents={Math.max(0, signing.order.total_cents - (openedOrder.total_cents - paidBefore))} /></>;
   const alreadyPaid = order.payment_status === "paid";
   const cardHeld = order.payment_status === "authorized";
   // Delivery (owner, 2026-10-11): a phone card is keyed in and the slip's tip is
@@ -352,14 +318,50 @@ function PaymentPage({ order: openedOrder, shiftId, readerSetup, onPaid: finishP
 
   // Once a way to pay is picked the buttons shrink to one row, so the cash
   // keypad and Record cash fit on one screen with no scrolling (owner, 2026-10-19).
+  async function recoverReaderSelection(reader: Terminal, selection: number) {
+    setBusy(true);
+    try {
+      const response = await fetch("/api/pos/terminal", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "resume", order_id: order.id, terminal_id: reader.id, idempotency_key: uuid() }),
+        signal: AbortSignal.timeout(9_000),
+      });
+      if (selection !== tenderSequence.current) return;
+      if (!response.ok) throw new Error(await readError(response, "The earlier reader payment could not be verified."));
+      const previous = readerPaymentSchema.parse(await response.json());
+      if (selection !== tenderSequence.current) return;
+      recovery.resolved(previous.resolved_payment_ids ?? (previous.payment_id && ["voided", "failed", "captured"].includes(previous.state) ? [previous.payment_id] : []));
+      if (previous.state === "captured" && previous.amount_cents) {
+        onPaid({ order: { ...order, total_cents: previous.amount_cents }, method: "card", changeCents: 0, tenderedCents: null });
+      } else if (previous.state === "pending" && previous.reader_ready && previous.payment_id && previous.amount_cents) {
+        setTipRouteTaken("card");
+        setCardPayment({ amountCents: previous.amount_cents, partial: previous.amount_cents < due, resumeId: previous.payment_id });
+      } else if (previous.state === "pending") {
+        setError("The earlier reader payment could not be confirmed. You can take another tender or leave while it is checked.");
+      } else if ((previous.state === "failed" || previous.state === "voided") && previous.amount_cents === due) {
+        // Explicit selection of Card reader authorizes a safe retry of the same visible total.
+        setTipRouteTaken("card");
+        setCardPayment({ amountCents: due, partial: false });
+      }
+    } catch {
+      if (selection === tenderSequence.current) setError("The reader has not confirmed the earlier payment. You can take another tender or leave.");
+    } finally {
+      if (selection === tenderSequence.current) { setBusy(false); void refreshRecovery(); }
+    }
+  }
+
   const compact = mode !== "choose";
   // Once a way to pay is picked, "Add items" joins the same row (saves a whole row on the cash screen).
   const buttonCount = (onPayLater ? 4 : 3) + (onAddItems && compact ? 1 : 0);
   const buttonColumns = buttonCount === 5 ? "md:grid-cols-5" : buttonCount === 4 ? "md:grid-cols-4" : "md:grid-cols-3";
   const option = (value: Exclude<Mode, "choose">, icon: string, title: string, note: string, disabled = false) => (
-    <button aria-pressed={mode === value} className={`flex items-center justify-center rounded-2xl border-2 p-2 text-center transition disabled:opacity-40 ${compact ? "min-h-12 gap-2" : "min-h-24 flex-col"} ${mode === value ? "border-wayne-green bg-wayne-green text-white" : "border-wayne-border bg-wayne-cream hover:border-wayne-green"}`} disabled={disabled || busy || paymentLocked} key={value} onClick={() => {
+    <button aria-pressed={mode === value} className={`flex items-center justify-center rounded-2xl border-2 p-2 text-center transition disabled:opacity-40 ${compact ? "min-h-12 gap-2" : "min-h-24 flex-col"} ${mode === value ? "border-wayne-green bg-wayne-green text-white" : "border-wayne-border bg-wayne-cream hover:border-wayne-green"}`} disabled={disabled} key={value} onClick={() => {
       setCardPayment(null); setTipRouteTaken(null); setPaymentIndex((index) => index + 1);
-      setMode(value); setError("");
+      const selection = ++tenderSequence.current;
+      setMode(value); setError(""); setBusy(false);
+      const reader = value === "terminal" && !order.is_test ? terminals?.find((terminal) => terminal.payarc_connect) : null;
+      if (reader) void recoverReaderSelection(reader, selection);
+      else void refreshRecovery();
     }} type="button">
       <span aria-hidden className={`${compact ? "text-xl" : "text-2xl"} leading-none`}>{icon}</span>
       <strong className={`${compact ? "" : "mt-1 "}text-lg font-black leading-tight`}>{title}</strong>
@@ -375,30 +377,46 @@ function PaymentPage({ order: openedOrder, shiftId, readerSetup, onPaid: finishP
     {alreadyPaid ? <p className="mt-6 rounded-xl bg-wayne-ok-soft p-4 text-lg font-bold text-wayne-ok">Already paid ({order.payment_method}).</p>
       : cardHeld && !paidBefore ? <p className="mt-6 rounded-xl bg-wayne-ok-soft p-4 text-lg font-bold text-wayne-ok">Paid by card — approved and held for the tip on the signed slip. {isDelivery ? "Add the tip in Deliveries at the driver's cash-out (a tip taken on the phone is already on the card — add only an extra)" : "Add the tip in Tips at the end of the night"}; the card is charged once, order + tip.</p> : <>
       {order.is_test ? <p className={`rounded-xl bg-wayne-warn-soft font-bold ${compact ? "mt-2 px-3 py-1.5 text-sm" : "mt-5 p-3"}`}>🧪 Test order — Card reader and Key in card are simulated here. Everything works the same, but no card is charged.</p> : null}
+      {order.source === "online" && paidBefore > 0 && !order.is_test && keyedCardConfig?.provider === "payarc" ? <OriginalCardTender orderId={order.id} due={due} busy={busy} setBusy={setBusy} onLock={() => {}} onPaid={(cents) => { const done: Done = { order: { ...order, total_cents: cents }, method: "card", changeCents: 0, tenderedCents: null }; if (cents < due) onPaid(done); else finishPayment(done); }} /> : null}
       {paymentNote ? <p aria-live="polite" className="mt-2 rounded-xl bg-wayne-ok-soft p-3 font-bold text-wayne-ok">{paymentNote}</p> : null}
-      {order.source === "online" && paidBefore > 0 && !order.is_test && keyedCardConfig?.provider === "payarc" ? <OriginalCardTender orderId={order.id} due={due} busy={busy} setBusy={setBusy} onLock={lockPayment} onPaid={(cents) => { const done: Done = { order: { ...order, total_cents: cents }, method: "card", changeCents: 0, tenderedCents: null }; if (cents < due) onPaid(done); else finishPayment(done); }} /> : null}
-      {onAddItems && !compact ? <button className={`flex w-full flex-wrap items-center justify-center gap-x-2 rounded-2xl border-2 border-wayne-green bg-white px-4 font-black text-wayne-green transition active:scale-[0.99] disabled:opacity-40 mt-4 min-h-14 text-lg`} disabled={busy || paymentLocked || tipAsked} onClick={onAddItems} type="button">＋ Add more items to this order<span className="text-sm font-bold text-wayne-muted">same ticket · one payment</span></button> : null}
+      {onAddItems && !compact ? <button className={`flex w-full flex-wrap items-center justify-center gap-x-2 rounded-2xl border-2 border-wayne-green bg-white px-4 font-black text-wayne-green transition active:scale-[0.99] disabled:opacity-40 mt-4 min-h-14 text-lg`} onClick={onAddItems} type="button">＋ Add more items to this order<span className="text-sm font-bold text-wayne-muted">same ticket · one payment</span></button> : null}
       <div className={`grid grid-cols-2 ${compact ? "mt-2 gap-2" : "mt-5 gap-3"} ${buttonColumns}`}>
-        {onAddItems && compact ? <button className="flex min-h-12 items-center justify-center gap-2 rounded-2xl border-2 border-wayne-green bg-white p-2 text-center font-black text-wayne-green transition active:scale-[0.99] disabled:opacity-40" disabled={busy || paymentLocked || tipAsked || mode === "terminal"} onClick={onAddItems} type="button"><span aria-hidden className="text-xl leading-none">＋</span><strong className="text-lg font-black leading-tight">Add items</strong></button> : null}
+        {onAddItems && compact ? <button className="flex min-h-12 items-center justify-center gap-2 rounded-2xl border-2 border-wayne-green bg-white p-2 text-center font-black text-wayne-green transition active:scale-[0.99] disabled:opacity-40" onClick={onAddItems} type="button"><span aria-hidden className="text-xl leading-none">＋</span><strong className="text-lg font-black leading-tight">Add items</strong></button> : null}
         {option("cash", "💵", "Cash", isDelivery ? "Paid now, at the counter" : "Change shown")}
-        {option("terminal", "💳", "Card reader", terminals?.length ? "Send payment to the reader" : terminals ? "Run on the separate terminal" : setupError ? "Reader setup unavailable" : "Connecting…", !terminals && !order.is_test)}
+        {option("terminal", "💳", "Card reader", terminals?.length ? "Send payment to the reader" : terminals ? "Run on the separate terminal" : "Reader setup unavailable", !terminals && !order.is_test)}
         {option("keyed", "⌨️", "Key in card", isDelivery ? (keyedCardConfig || order.is_test ? keyedCardConfig?.provider === "payarc" ? "Phone order · add tip before payment" : `Phone order · add tip now or at cash-out${order.is_test ? " (test)" : ""}` : "Payment setup needed") : order.is_test ? "Test card" : keyedCardConfig ? "Card over the phone" : "Payment setup needed", !keyedCardConfig && !order.is_test)}
-        {onPayLater ? <button className={`flex items-center justify-center rounded-2xl border-2 border-dashed border-wayne-border-strong bg-white p-2 text-center transition hover:border-wayne-green disabled:opacity-40 ${compact ? "min-h-12 gap-2" : "min-h-24 flex-col"}`} disabled={busy || paymentLocked} onClick={onPayLater} type="button"><span aria-hidden className={`${compact ? "text-xl" : "text-2xl"} leading-none`}>{isDelivery ? "🚗" : "⏱"}</span><strong className={`${compact ? "" : "mt-1 "}text-lg font-black leading-tight`}>{isDelivery ? "Cash at the door" : "Pay later"}</strong>{compact ? null : <span className="text-xs font-bold text-wayne-muted">{isDelivery ? "Driver collects · cash out in Deliveries" : "At pickup / the door"}</span>}</button> : null}
+        {onPayLater ? <button className={`flex items-center justify-center rounded-2xl border-2 border-dashed border-wayne-border-strong bg-white p-2 text-center transition hover:border-wayne-green disabled:opacity-40 ${compact ? "min-h-12 gap-2" : "min-h-24 flex-col"}`} onClick={onPayLater} type="button"><span aria-hidden className={`${compact ? "text-xl" : "text-2xl"} leading-none`}>{isDelivery ? "🚗" : "⏱"}</span><strong className={`${compact ? "" : "mt-1 "}text-lg font-black leading-tight`}>{isDelivery ? "Cash at the door" : "Pay later"}</strong>{compact ? null : <span className="text-xs font-bold text-wayne-muted">{isDelivery ? "Driver collects · cash out in Deliveries" : "At pickup / the door"}</span>}</button> : null}
       </div>
-      {setupError && !order.is_test ? <div className="mt-2 flex flex-wrap items-center gap-2" role="status">
-        <span className="text-sm font-bold text-wayne-muted">Card reader setup could not load.</span>
-        <Button disabled={busy || paymentLocked} onClick={retry} size="sm" type="button" variant="secondary">Retry card reader</Button>
-      </div> : null}
+      {issue ? <div className="mt-2 flex gap-2"><span>{issue}</span><Button onClick={retry} variant="secondary">Retry card reader setup</Button></div> : null}
       {error ? <p className={`${compact ? "mt-2 p-2" : "mt-4 p-3"} rounded-xl bg-wayne-alert-soft font-bold text-wayne-alert`} role="alert">{error}</p> : null}
+      {recovery.attempts.length > 0 ? <section aria-label="Earlier payment attempts" className="mt-3 rounded-xl bg-wayne-warn-soft p-3">
+        <p className="font-bold">An earlier payment may still go through. Taking another payment could charge the customer twice.</p>
+        {recovery.attempts.map((attempt) => <div className="mt-2 flex flex-wrap items-center gap-2" key={attempt.id}>
+          <span>{attempt.channel === "reader" ? "Reader" : attempt.channel === "keyed" ? "Keyed card" : "Earlier payment"} · {formatCents(attempt.amount_cents)}</span>
+          {attempt.channel === "reader" && mode === "terminal" && pax ? <Button onClick={() => {
+            setBusy(false); setError(""); setTipRouteTaken("card");
+            setPaymentIndex((index) => index + 1);
+            setCardPayment({ amountCents: attempt.amount_cents, partial: attempt.amount_cents < due, resumeId: attempt.id });
+          }} size="sm">Resume reader</Button> : null}
+          <Button onClick={() => { void recovery.act("check", attempt.id); }} size="sm" variant="secondary">Check payment status</Button>
+          <Button onClick={() => { void recovery.act("cancel", attempt.id); }} size="sm" variant="secondary">Request cancellation</Button>
+        </div>)}
+        {!recovery.acknowledged ? <Button className="mt-2" onClick={() => { void recovery.acknowledge(); }} size="sm">Continue with another payment</Button> : null}
+      </section> : null}
+      {recovery.message ? <p className="mt-2 text-sm font-bold" role="status">{recovery.message}</p> : null}
+      {mode !== "choose" && (!recovery.needsAcknowledgement || cardPayment?.resumeId) ? <>
       {mode === "cash" ? <CashTender key={paymentIndex} busy={busy} due={due} onDrawerChanged={onDrawerChanged} onError={setError} onPaid={onPaid} order={order} setBusy={setBusy} shiftId={shiftId} /> : null}
       {(mode === "terminal" || mode === "keyed") && !cardPayment ? <AmountKeypad key={`${mode}-${paymentIndex}`} busy={busy} cash={false} due={due} initialAmount={pax ? due : undefined} onPay={(amountCents) => { void startCardPayment(amountCents); }} /> : null}
       {mode === "terminal" && cardPayment ? (tipRoute({ screenOnline: screen.screenOnline, recentlyOnline: false, tipAsked, paidBefore: partialCard ? Math.max(1, paidBefore) : paidBefore, current: tipRouteTaken }) === "screen"
         ? <CustomerTipStep onDone={tipDone} order={paymentOrder} requireAnswer={Boolean(pax)} />
         // No second tap (owner, 2026-10-12): once the tip is picked the total goes straight to the reader.
         : order.is_test ? <TestCardTender key={paymentIndex} {...cardProps} autoStart busy={busy} entry="card_reader" onError={setError} onPaid={onPaid} order={paymentOrder} setBusy={setBusy} />
-        : <CardTender key={paymentIndex} {...cardProps} autoStart busy={busy} onError={setError} onPaid={onPaid} onDeferred={onReaderDeferred ?? onPayLater} order={paymentOrder} resumeId={cardPayment.resumeId} setBusy={setBusy} terminals={terminals ?? []} tipCents={tipAsked ? Math.max(0, due - (openedOrder.total_cents - paidBefore)) : 0} />) : null}
+        : <CardTender key={paymentIndex} {...cardProps} autoStart busy={busy} onError={reportTenderError} onPaid={onPaid} order={paymentOrder} resumeId={cardPayment.resumeId} tipCents={tipAsked ? Math.max(0, due - (openedOrder.total_cents - paidBefore)) : 0} onResolved={() => {
+          setCardPayment(null); void refreshRecovery();
+        }} setBusy={setBusy} terminals={terminals ?? []} />) : null}
       {mode === "keyed" && cardPayment && order.is_test ? <div className="mt-5"><TestCardTender key={paymentIndex} {...cardProps} busy={busy} entry="test_keyed" onError={setError} onPaid={onPaid} order={paymentOrder} setBusy={setBusy} /></div>
-        : mode === "keyed" && cardPayment && keyedCardConfig ? <div className="mt-2"><PayarcKeyedTender key={paymentIndex} allowTip={paidBefore === 0 && !partialCard} busy={busy} config={keyedCardConfig} customerName={paymentOrder.customer_name || "Customer"} onError={setError} onLock={lockPayment} onPaid={(totalCents) => onPaid({ order: { ...paymentOrder, total_cents: totalCents }, method: "card", changeCents: 0, tenderedCents: null })} onTotalChanged={(totalCents) => setOrder((current) => ({ ...current, total_cents: totalCents }))} orderId={paymentOrder.id} setBusy={setBusy} splitCents={partialCard ? cardPayment!.amountCents : undefined} totalCents={paymentOrder.total_cents} /></div> : null}
+        : mode === "keyed" && cardPayment && keyedCardConfig ? <div className="mt-2"><PayarcKeyedTender key={paymentIndex} allowTip={paidBefore === 0 && !partialCard} busy={busy} config={keyedCardConfig} customerName={paymentOrder.customer_name || "Customer"} onError={reportTenderError} onPaid={(totalCents) => onPaid({ order: { ...paymentOrder, total_cents: totalCents }, method: "card", changeCents: 0, tenderedCents: null })} onTotalChanged={(totalCents) => setOrder((current) => ({ ...current, total_cents: totalCents }))} orderId={paymentOrder.id} setBusy={setBusy} splitCents={partialCard ? cardPayment!.amountCents : undefined} totalCents={paymentOrder.total_cents} /></div> : null}
+      </> : null}
     </>}
   </div>;
 }
@@ -430,7 +448,7 @@ export function PaymentPrompt({ order, keyedCardConfig, onPayLater, onFinished, 
   return <PaymentPage keyedCardConfig={keyedCardConfig} onAddItems={onAddItems} onDrawerChanged={loadDrawer} onPaid={onFinished} onPayLater={onPayLater} order={order} shiftId={shiftId} readerSetup={readerSetup} />;
 }
 
-type TenderProps = { onLock?: (locked: boolean) => void; amountCents?: number; order: OpenOrder; busy: boolean; setBusy: (value: boolean) => void; onError: (message: string) => void; onPaid: (done: Done) => void };
+type TenderProps = { amountCents?: number; order: OpenOrder; busy: boolean; setBusy: (value: boolean) => void; onError: (message: string) => void; onPaid: (done: Done) => void };
 
 /** Both cash and cards use the same amount entry; a smaller payment leaves the balance open. */
 function AmountKeypad({ due, cash, busy, initialAmount, onPay }: { due: number; cash: boolean; busy: boolean; initialAmount?: number; onPay: (cents: number) => void }) {
@@ -489,7 +507,7 @@ function CashTender({ order, due, shiftId, busy, setBusy, onError, onPaid, onDra
   return <AmountKeypad busy={busy} cash due={due} onPay={(cents) => { void record(cents); }} />;
 }
 
-function CardTender({ onLock, amountCents, order, terminals, busy, setBusy, onError, onPaid, onDeferred, resumeId, tipCents, autoStart = false }: TenderProps & { terminals: Terminal[]; resumeId?: string; tipCents: number; autoStart?: boolean; onDeferred?: () => void }) {
+function CardTender({ amountCents, order, terminals, busy, setBusy, onError, onPaid, resumeId, onResolved, tipCents, autoStart = false }: TenderProps & { terminals: Terminal[]; resumeId?: string; onResolved: () => void; tipCents: number; autoStart?: boolean }) {
   const requestKey = useRef(`pos-terminal-${order.id}-${uuid()}`);
   const [pickedTerminalId, setTerminalId] = useState(terminals[0]?.id ?? "");
   const terminalId = pickedTerminalId || terminals[0]?.id || "";
@@ -498,100 +516,52 @@ function CardTender({ onLock, amountCents, order, terminals, busy, setBusy, onEr
   const [checking, setChecking] = useState(Boolean(resumeId));
   const [note, setNote] = useState("");
   const [charging, setCharging] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
-  const [cancelRequested, setCancelRequested] = useState(false);
-  const [reconciling, setReconciling] = useState(false);
-  /** An earlier reader payment Payarc never settled, holding the reader. */
-  const [readerHold, setReaderHold] = useState<ReaderHold | null>(null);
-  const [confirmRelease, setConfirmRelease] = useState(false);
-  const [releasing, setReleasing] = useState(false);
   const [last4, setLast4] = useState("");
   const [approval, setApproval] = useState("");
   const alive = useRef(true);
   const inFlight = useRef(false);
-  const manualCancel = useRef(false);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
-
-  function showReaderStatus(message: string) {
-    if (pax) showOnCustomerScreen({ phase: "pay", order_number: ticketNumber(order), total_cents: order.total_cents, tip_cents: tipCents, message });
-  }
 
   /** A reader linked to the POS: send it the total, then wait for the customer. */
   async function sendToReader() {
     if (!terminalId || inFlight.current) return;
     inFlight.current = true;
-    manualCancel.current = false;
-    setCancelRequested(false);
-    setReaderHold(null); setConfirmRelease(false);
-    const finish = beginCriticalWork("card reader payment");
-    onLock?.(true); setCharging(true); setBusy(true); onError("");
-    setNote(attemptId.current ? "Checking the previous reader payment…" : "Sending the total to the reader…");
-    showReaderStatus(attemptId.current ? "Checking your card payment…" : "Connecting to the card reader…");
-    let awaitingOutcome = true;
+    setCharging(true); setBusy(true); onError(""); setNote("Sending the total to the reader…");
     try {
       setChecking(true);
-      let action: "start" | "status" = attemptId.current ? "status" : "start";
-      let deadline = Date.now() + (pax ? 75_000 : 5 * 60_000);
-      let restarted = false;
+      let action: "start" | "status" = attemptId.current || checking ? "status" : "start";
+      setNote("Waiting for the customer to tap, dip or swipe…");
+      if (pax) showOnCustomerScreen({ phase: "pay", order_number: ticketNumber(order), total_cents: order.total_cents, tip_cents: tipCents, message: "Tap, insert or swipe your card" });
+      const deadline = Date.now() + 45_000;
       while (alive.current && Date.now() < deadline) {
         const response = await callReader(action);
         if (!alive.current) return;
         if (!response.ok) {
-          const body = await response.json().catch(() => null) as { error?: string; retryable_start?: boolean; reader_hold?: unknown } | null;
-          if (body?.retryable_start) {
-            awaitingOutcome = false;
-            setReconciling(false); setChecking(false); onLock?.(false);
-          }
-          const hold = readerHoldSchema.safeParse(body?.reader_hold);
-          if (pax && hold.success) setReaderHold(hold.data);
+          const body = await response.json().catch(() => null) as { error?: string; retryable_start?: boolean } | null;
+          if (body?.retryable_start) { setChecking(false); }
           throw new Error(body?.error ?? "The card reader could not be reached.");
         }
         const body = readerPaymentSchema.parse(await response.json());
-        if (pax && body.payment_id) attemptId.current = body.payment_id;
-        if (body.state === "pending") {
-          if (body.reconciling) setReconciling(true);
-          if (body.reason) {
-            setNote(body.reason);
-            showReaderStatus("Checking your card payment…");
-          } else if (action === "start") {
-            setNote("Waiting for the customer to tap, dip or swipe…");
-            showReaderStatus("Follow the prompts on the card reader.");
-          }
-        }
+        if (body.payment_id) attemptId.current = body.payment_id;
         if (body.state === "captured") {
-          awaitingOutcome = false;
           onPaid({ order: { ...order, total_cents: body.amount_cents ?? order.total_cents }, method: "card", changeCents: 0, tenderedCents: null });
           return;
         }
         if (body.state === "voided" || body.state === "failed") {
-          setReconciling(false);
           attemptId.current = undefined;
           requestKey.current = `pos-terminal-${order.id}-${uuid()}`;
-          if (pax && body.retry_reader && !manualCancel.current && !restarted) {
-            restarted = true;
-            deadline = Date.now() + 75_000;
-            action = "start";
-            setNote("Previous attempt closed. Restarting payment on the same order…");
-            showReaderStatus("Restarting payment on the card reader…");
-            continue;
-          }
-          awaitingOutcome = false;
-          setChecking(false); onLock?.(false);
-          throw new Error(body.reason ?? (body.state === "voided" ? "The reader cancelled the payment." : "The card was declined at the reader."));
+          setChecking(false);
+          if (resumeId) onResolved();
+          throw new Error(body.reason ?? (body.state === "voided" ? "The customer cancelled at the reader." : "The card was declined at the reader."));
         }
         action = "status";
-        await new Promise((resolve) => setTimeout(resolve, body.reconciling ? 4000 : pax ? 1250 : 2500));
+        await new Promise((resolve) => setTimeout(resolve, pax ? 4000 : 2500));
       }
       throw new Error("The reader did not answer in time. Check it before charging again.");
     } catch (cause) {
-      if (alive.current) {
-        if (pax && awaitingOutcome) setReconciling(true);
-        showReaderStatus("Please wait for the cashier.");
-        onError(cause instanceof Error ? cause.message : "The card reader could not be reached.");
-      }
+      if (alive.current) onError(cause instanceof DOMException ? "The reader has not confirmed the payment. You can switch methods or leave." : cause instanceof Error ? cause.message : "The card reader could not be reached.");
     } finally {
       inFlight.current = false;
-      finish();
       if (alive.current) { setCharging(false); setBusy(false); setNote(""); }
     }
   }
@@ -601,10 +571,10 @@ function CardTender({ onLock, amountCents, order, terminals, busy, setBusy, onEr
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action, order_id: order.id, terminal_id: terminalId,
-        idempotency_key: !pax && action === "cancel" ? `pos-terminal-cancel-${order.id}-${Date.now()}` : requestKey.current,
+        idempotency_key: requestKey.current,
         amount_cents: amountCents, expected_amount_cents: pax ? order.total_cents : undefined, payment_id: attemptId.current,
       }),
-      signal: AbortSignal.timeout(action === "start" || (pax && action === "status") ? 28_000 : 20_000),
+      signal: AbortSignal.timeout(12_000),
     });
   }
 
@@ -618,49 +588,19 @@ function CardTender({ onLock, amountCents, order, terminals, busy, setBusy, onEr
   }, [autoStart, terminals.length, terminalId]);
 
   async function cancelOnReader() {
-    if (cancelling || cancelRequested) return;
-    manualCancel.current = true;
-    setCancelling(true);
-    onError("");
+    setNote("Requesting reader cancellation…");
     try {
       const response = await callReader("cancel");
-      if (!response.ok) throw new Error(await readError(response, "The cancellation could not be confirmed."));
-      const body = readerPaymentSchema.safeParse(await response.json());
-      if (alive.current && inFlight.current) {
-        if (pax) setCancelRequested(true);
-        setNote(body.success && body.data.reason ? body.data.reason : "Checking the reader for the final result…");
-      }
-    } catch (cause) {
-      if (alive.current && inFlight.current) onError(cause instanceof Error ? cause.message : "The cancellation could not be confirmed.");
-    } finally {
-      if (alive.current) setCancelling(false);
-    }
-  }
-
-  /** Free the reader from an attempt Payarc never settled (checked with Payarc on the server first). */
-  async function releaseReader() {
-    if (!readerHold || releasing) return;
-    if (!confirmRelease) { setConfirmRelease(true); return; }
-    setReleasing(true); onError("");
-    try {
-      const response = await fetch("/api/pos/terminal", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "release", order_id: order.id, terminal_id: terminalId, idempotency_key: `pos-reader-release-${readerHold.payment_id}`, payment_id: readerHold.payment_id }),
-        signal: AbortSignal.timeout(28_000),
-      });
-      if (!response.ok) throw new Error(await readError(response, "The reader could not be freed."));
-      const body = readerPaymentSchema.parse(await response.json());
-      if (body.state === "captured") throw new Error(`Payarc shows order ${readerHold.daily_number ? `#${readerHold.daily_number}` : "that order"} was approved after all — it is now marked paid. Do not charge it again.`);
-      if (body.state === "pending") throw new Error("Payarc is still checking that payment. Try again in a moment.");
       if (!alive.current) return;
-      setReaderHold(null); setConfirmRelease(false);
-      // The reader is free: send this order's total now.
-      if (readerHold.order_id === order.id) { attemptId.current = undefined; requestKey.current = `pos-terminal-${order.id}-${uuid()}`; }
-      void sendToReader();
-    } catch (cause) {
-      if (alive.current) { setConfirmRelease(false); onError(cause instanceof Error ? cause.message : "The reader could not be freed."); }
-    } finally {
-      if (alive.current) setReleasing(false);
+      if (!response.ok) throw new Error("The reader could not confirm cancellation.");
+      const result = readerPaymentSchema.parse(await response.json());
+      if (result.state === "pending") setNote("Cancellation requested. You can switch methods or leave.");
+      else {
+        setNote("Reader responded. Checking the payment…");
+        if (!inFlight.current) void sendToReader();
+      }
+    } catch {
+      if (alive.current) setNote("Cancellation could not be confirmed. You can switch methods or leave.");
     }
   }
 
@@ -699,20 +639,10 @@ function CardTender({ onLock, amountCents, order, terminals, busy, setBusy, onEr
   return <div className="mt-5 grid gap-4">
     {terminals.length ? <div className="rounded-2xl border-2 border-wayne-green p-4">
       <h2 className="text-xl font-black">Send to the card reader</h2>
-      {terminals.length > 1 ? <label className="mt-2 grid gap-1 text-sm font-bold">Reader<select className="min-h-11 rounded-lg border border-wayne-border bg-white px-3" onChange={(event) => setTerminalId(event.target.value)} value={terminalId}>{terminals.map((terminal) => <option key={terminal.id} value={terminal.id}>{terminal.label}</option>)}</select></label> : null}
-      {charging ? <div className="mt-3 flex flex-wrap items-center gap-3"><p aria-live="polite" className="text-lg font-bold">{cancelling ? "Sending cancellation to the reader…" : note}</p><Button disabled={cancelling || cancelRequested} onClick={() => { void cancelOnReader(); }} variant="secondary">{cancelling || cancelRequested ? "Cancelling…" : "Cancel on reader"}</Button></div>
-        : <Button className="mt-3 w-full text-xl" disabled={busy || cancelling} onClick={() => { void sendToReader(); }} size="lg">{checking && pax ? "Check reader payment" : `Charge ${formatCents(order.total_cents)} on the reader`}</Button>}
-      {readerHold && !charging ? <div className="mt-3 rounded-xl bg-wayne-warn-soft p-3">
-        <p className="font-bold">Card reader is busy with {readerHold.order_id === order.id ? "an earlier attempt on this order" : readerHold.daily_number ? `order #${readerHold.daily_number}` : "another order"} ({formatCents(readerHold.amount_cents)}).</p>
-        {readerHold.can_release ? <>
-          <p className="mt-1 text-sm">{confirmRelease ? "Only if the PAX did NOT approve that card. Tap again to free the reader." : "Check the PAX screen. If that card was not approved, free the reader."}</p>
-          <Button className="mt-2 w-full" disabled={releasing || busy} onClick={() => { void releaseReader(); }} variant={confirmRelease ? "primary" : "secondary"}>{releasing ? "Checking with Payarc…" : confirmRelease ? "Yes — not charged, free the reader" : "Not charged — free the reader"}</Button>
-        </> : <p className="mt-1 text-sm">It was just sent. Wait a few seconds, then tap Charge again.</p>}
-      </div> : null}
-      {reconciling && onDeferred ? <Button className="mt-2" onClick={() => {
-        showOnCustomerScreen({ phase: "idle" });
-        onDeferred();
-      }} variant="secondary">Continue with other orders</Button> : null}
+      {terminals.length > 1 ? <label className="mt-2 grid gap-1 text-sm font-bold">Reader<select className="min-h-11 rounded-lg border border-wayne-border bg-white px-3" disabled={checking} onChange={(event) => setTerminalId(event.target.value)} value={terminalId}>{terminals.map((terminal) => <option key={terminal.id} value={terminal.id}>{terminal.label}</option>)}</select></label> : null}
+      {charging ? <p aria-live="polite" className="mt-3 text-lg font-bold">{note}</p>
+        : <Button className="mt-3 w-full text-xl" disabled={busy} onClick={() => { void sendToReader(); }} size="lg">{checking ? "Check reader payment" : `Charge ${formatCents(order.total_cents)} on the reader`}</Button>}
+      {checking ? <Button className="mt-2" onClick={() => { void cancelOnReader(); }} variant="secondary">Cancel on reader</Button> : null}
     </div> : null}
 
     {!pax ? manualReader : null}

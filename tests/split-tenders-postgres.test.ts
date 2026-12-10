@@ -66,13 +66,13 @@ describe("split tenders on real PostgreSQL", () => {
     await rpc("select public.wayne_take_cash_payment($1) value", [{ order_id: f.orderId, shift_id: "", tendered_cents: f.amount - 1000, idempotency_key: randomUUID() }]);
     expect(await state(f.orderId)).toMatchObject({ payment_status: "paid", paid: f.amount });
   });
-  it("refuses zero, overpayment and competing card requests", async () => {
+  it("refuses invalid amounts while recording an independently accepted tender", async () => {
     const f = await order();
     for (const amount of [0, -1, f.amount + 1]) await expect(rpc("select public.wayne_record_card_payment($1) value", [{ order_id: f.orderId, amount_cents: amount, idempotency_key: randomUUID() }])).rejects.toThrow(/amount/i);
     await db.admin.query("update public.payment_provider_settings set provider='stripe'");
     const begun = await rpc("select public.wayne_begin_payment($1) value", [{ order_id: f.orderId, amount_cents: 700, entry: "pos_keyed_card", idempotency_key: randomUUID() }]);
     expect(begun.amount_cents).toBe(700);
-    await expect(rpc("select public.wayne_record_card_payment($1) value", [{ order_id: f.orderId, amount_cents: 500, idempotency_key: randomUUID() }])).rejects.toThrow(/already open/i);
+    expect(await rpc("select public.wayne_record_card_payment($1) value", [{ order_id: f.orderId, amount_cents: 500, idempotency_key: randomUUID() }])).toMatchObject({ amount_cents: 500 });
   });
   it("test cards support the same two-card flow", async () => {
     const f = await order();

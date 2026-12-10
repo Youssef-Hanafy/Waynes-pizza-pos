@@ -2,6 +2,7 @@ import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared
 import { CheckoutClient } from "../src/app/checkout/checkout-client";
 import { OrderMenuClient } from "../src/app/menu/order-menu-client";
 import { useEffect, useState } from "react";
+import { DayOrdersScreen } from "../src/app/pos/day-orders-screen";
 import { CustomerScreen } from "../src/app/pos/display/customer-screen";
 import { startCustomerDisplayLink } from "../src/stores/customer-display-link";
 import { createRoot } from "react-dom/client";
@@ -15,8 +16,15 @@ const item = publicMenuItemSchema.parse({ id: id(2), name: "One Topping Pizza", 
 const order = openOrderSchema.parse({ id: id(1), order_number: "W000001", daily_number: 1, customer_name: "Split test", fulfillment_type: "pickup", source: "pos", status: "placed", payment_method: "cash", payment_status: "unpaid", total_cents: 3000, paid_cents: 0, placed_at: "2026-11-02T12:00:00Z", promised_at: null, ready_at: null, is_test: true });
 function Fixture() {
   const [done, setDone] = useState<unknown>(null);
+  const [today, setToday] = useState(false);
+  const [paymentOrder, setPaymentOrder] = useState<string | null>(null);
   const reader = ["/reader", "/reader-payments"].includes(location.pathname);
   useEffect(() => { if (reader) return startCustomerDisplayLink(); }, [reader]);
+  if (location.pathname === "/stuck-order") return <>
+    <button type="button" onClick={() => { setToday(true); setPaymentOrder(null); }}>Today’s Orders</button>
+    {paymentOrder ? <PaymentsScreen initialOrderId={paymentOrder} keyedCardConfig={null} timeZone="America/New_York" />
+      : today ? <DayOrdersScreen timeZone="America/New_York" onPay={setPaymentOrder} /> : null}
+  </>;
   if (location.pathname === "/reader-payments") return <PaymentsScreen initialOrderId={order.id} keyedCardConfig={null} timeZone="America/New_York" />;
   if (location.pathname === "/tablet") return <CustomerScreen storeName="Wayne's Pizza" />;
   if (location.pathname === "/modifiers") return <><PosItemDialog initialLine={null} item={item} onAdd={setDone} onClose={() => {}} /><output>{done ? JSON.stringify(done) : ""}</output></>;

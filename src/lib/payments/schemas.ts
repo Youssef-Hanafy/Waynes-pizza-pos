@@ -192,7 +192,8 @@ export function parseAmountInput(raw: string) {
 
 /** Maps database errors from the payment RPCs to something staff can act on. */
 export function paymentErrorMessage(error: { code?: string; message: string }) {
-  if (error.code === "40001") return "A payment is already open on this order. Refresh and check it before retrying.";
+  if (error.code === "40001") return "Refresh the order to check its balance and try again.";
+  if (error.code === "PWA01") return "Check the earlier payment warning before taking another payment.";
   if (error.code === "42501") return "Your account is not allowed to make this change. Ask an owner.";
   return spokenDatabaseMessage(error, "The payment could not be updated. Check it before retrying.");
 }

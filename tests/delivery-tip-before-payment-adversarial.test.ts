@@ -123,7 +123,7 @@ describe("delivery tip before payment — adversarial verification", () => {
   }
 
   describe("two registers on the same order", () => {
-    it("tip change racing the approval never leaves an approval whose amount differs from the order", async () => {
+    it("a racing tip edit succeeds without mutating an already-created approval", async () => {
       for (let round = 0; round < 12; round += 1) {
         const orderId = await deliveryOrder();
         const a = await register(), b = await register();
@@ -132,9 +132,9 @@ describe("delivery tip before payment — adversarial verification", () => {
         const order = (await db.admin.query("select total_cents, tip_cents from public.orders where id=$1", [orderId])).rows[0];
         const open = (await db.admin.query("select amount_cents from public.payments where order_id=$1 and status='pending'", [orderId])).rows;
         expect(open.length).toBeLessThanOrEqual(1);
-        if (open.length) expect(open[0].amount_cents).toBe(order.total_cents);
-        // Exactly one of the two orderings: tip changed first (approval for the new total) or approval first (tip refused).
-        if (results[1].status === "rejected") expect(String((results[1] as PromiseRejectedResult).reason)).toMatch(/amount is locked/);
+        expect(results[1].status).toBe("fulfilled");
+        expect(order.total_cents).toBe(3800 + round);
+        if (open.length) expect([3500, order.total_cents]).toContain(open[0].amount_cents);
         await db.closeTestClients();
       }
     });
@@ -145,23 +145,22 @@ describe("delivery tip before payment — adversarial verification", () => {
       await a.setTip(orderId, 500);
       const results = await Promise.allSettled([a.begin(orderId), b.begin(orderId)]);
       expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-      expect(String((results.find((result) => result.status === "rejected") as PromiseRejectedResult).reason)).toMatch(/already open/);
+      expect(String((results.find((result) => result.status === "rejected") as PromiseRejectedResult).reason)).toMatch(/earlier payment warning/);
       expect((await db.admin.query("select count(*)::int n, max(amount_cents) amount from public.payments where order_id=$1", [orderId])).rows[0]).toEqual({ n: 1, amount: 3500 });
     });
   });
 
   describe("lost answers and retries", () => {
-    it("a register whose approval request lost its answer can re-save the SAME tip (no-op) but not change it", async () => {
+    it("a lost approval response leaves the order tip editable", async () => {
       const orderId = await deliveryOrder();
       const reg = await register();
       await reg.setTip(orderId, 500);
       await reg.begin(orderId); // the response never reached the register
       // The register retries: it re-sends the tip it shows ($5) before asking for the approval again.
       expect(await reg.setTip(orderId, 500)).toEqual({ tip_cents: 500, total_cents: 3500 });
-      await expect(reg.setTip(orderId, 700)).rejects.toThrow(/amount is locked/);
-      // And it can't open a second approval beside the first.
-      await expect(reg.begin(orderId)).rejects.toThrow(/already open/);
-      expect((await db.admin.query("select total_cents from public.orders where id=$1", [orderId])).rows[0].total_cents).toBe(3500);
+      expect(await reg.setTip(orderId, 700)).toEqual({ tip_cents: 700, total_cents: 3700 });
+      await expect(reg.begin(orderId)).rejects.toThrow(/earlier payment warning/);
+      expect((await db.admin.query("select amount_cents from public.payments where order_id=$1", [orderId])).rows[0].amount_cents).toBe(3500);
     });
 
     it("a replayed approval request (same key) returns the same payment and never a second one", async () => {

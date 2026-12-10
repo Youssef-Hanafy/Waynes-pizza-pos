@@ -121,15 +121,13 @@ describe("delivery tip before payment (keyed card, one combined approval)", () =
     expect((await db.admin.query("select count(*)::int n from public.payments where order_id=$1", [orderId])).rows[0].n).toBe(1);
   });
 
-  it("locks the tip once the approval has begun, and unlocks it after a definite decline", async () => {
+  it("allows tip edits without changing the existing attempt amount", async () => {
     const orderId = await deliveryOrder();
     await setTip(orderId, 500);
     const first = await begin(orderId);
-    // Pending approval: the amount Stripe was asked for can't drift from the order.
-    await expect(setTip(orderId, 800)).rejects.toThrow(/amount is locked/);
-    expect((await ledger(orderId)).total_cents).toBe(3500);
-    // A second approval can't start beside it either.
-    await expect(begin(orderId)).rejects.toThrow(/already open/);
+    expect(await setTip(orderId, 800)).toEqual({ tip_cents: 800, total_cents: 3800 });
+    expect((await db.admin.query("select amount_cents from public.payments where id=$1", [first.payment_id])).rows[0].amount_cents).toBe(3500);
+    await expect(begin(orderId)).rejects.toThrow(/earlier payment warning/);
     // Stripe declined: the attempt is closed, the tip can change before the next card.
     const { api } = await db.service();
     expect((await api.rpc("wayne_settle_payment", { payload: { payment_id: first.payment_id, status: "failed", failure_reason: "declined" } })).error).toBeNull();

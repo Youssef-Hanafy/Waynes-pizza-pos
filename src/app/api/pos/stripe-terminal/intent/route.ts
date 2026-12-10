@@ -44,12 +44,10 @@ export async function POST(request: Request) {
     // 1. Reuse an M2 payment that is still open on this order.
     const { data: open } = await service.from("payments")
       .select("id, provider, provider_payment_id, metadata, amount_cents")
-      .eq("order_id", order.id).eq("status", "pending")
+      .eq("order_id", order.id).eq("status", "pending").eq("provider", "stripe")
+      .eq("metadata->>reader", "stripe_m2").not("provider_payment_id", "is", null)
       .order("created_at", { ascending: false }).limit(1).maybeSingle();
     if (open) {
-      const metadata = (open.metadata ?? {}) as Record<string, unknown>;
-      const ours = open.provider === "stripe" && metadata.reader === "stripe_m2" && typeof open.provider_payment_id === "string";
-      if (!ours) return json({ error: "Another payment is already open on this order. Finish or cancel it first." }, 409);
       const intent = await readTerminalIntent(account, open.provider_payment_id as string);
       const settled = ledgerStatusFor(intent);
       if (settled) {

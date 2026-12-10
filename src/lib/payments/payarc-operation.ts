@@ -17,11 +17,23 @@ export async function settlePayarcPayment(service: Service, connectionId: string
   return saved.data as { payment_id: string; status: string };
 }
 
+export async function reconcilePayarcKeyedAttempt(service: Service, provider: PaymentProvider, connectionId: string, attempt: Pick<PayarcAttempt, "payment_id" | "status" | "provider_payment_id" | "reference" | "amount_cents">) {
+  if (attempt.status !== "pending") return { payment_id: attempt.payment_id, status: attempt.status };
+  const payment = attempt.provider_payment_id
+    ? await provider.getPaymentStatus(attempt.provider_payment_id)
+    : await provider.findPaymentByReference?.(attempt.reference);
+  if (!payment) return { payment_id: attempt.payment_id, status: "pending" };
+  if (payment.metadata?.wayne_payarc_reference !== attempt.reference ||
+      (["captured", "authorized"].includes(payment.status) && payment.amountCents !== attempt.amount_cents)) {
+    throw new PaymentProviderError("The Payarc result needs review before it can be recorded.", "PAYMENT_IDENTITY", true);
+  }
+  return settlePayarcPayment(service, connectionId, payment);
+}
+
 /** A duplicate request only reads; it never submits a new charge or another token. */
 export async function executePayarcPayment(service: Service, provider: PaymentProvider, connectionId: string, attempt: PayarcAttempt, sourceId: string, key: string, originalProviderPaymentId?: string) {
   if (attempt.duplicate) {
-    if (!attempt.provider_payment_id) return { status: attempt.status, payment_id: attempt.payment_id };
-    return settlePayarcPayment(service, connectionId, await provider.getPaymentStatus(attempt.provider_payment_id));
+    return reconcilePayarcKeyedAttempt(service, provider, connectionId, attempt);
   }
   let payment: ProviderPayment;
   try {

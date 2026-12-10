@@ -12,6 +12,7 @@ import { formatAdminDateTime } from "@/lib/orders/admin-format";
 import { paymentSecretsPresent } from "@/lib/payments/config";
 import { getPaymentConnectionsSummary, getPaymentConsole, getPaymentReconciliation } from "@/lib/payments/queries";
 import type { PaymentConsole, PaymentReconciliation } from "@/lib/payments/schemas";
+import { PosRecovery } from "./pos-recovery";
 import { checkPaxReader, savePaymentSettings, savePaymentTerminal } from "./actions";
 
 export const metadata: Metadata = { title: "Payments" };
@@ -98,6 +99,8 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
           : <>The processor access token and webhook signature key are not installed on this server. Add <code>SQUARE_ACCESS_TOKEN</code> and <code>SQUARE_WEBHOOK_SIGNATURE_KEY</code> to the environment, then redeploy.</>}
       </p> : null}
     </Card>
+
+    {access.workspace_id ? <PosRecovery workspaceId={access.workspace_id} /> : null}
 
     <Card className="mt-6 p-6">
       <h2 className="text-2xl font-black">Processor</h2>

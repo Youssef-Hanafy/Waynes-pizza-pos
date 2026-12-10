@@ -91,6 +91,7 @@ export interface PaymentProvider {
   /** Authoritative lookup by durable refund-leg metadata, including after a lost response. */
   findRefund?(input: { providerPaymentId: string; amountCents: number; idempotencyKey: string }): Promise<ProviderRefund | null>;
   getPaymentStatus(providerPaymentId: string): Promise<ProviderPayment>;
+  findPaymentByReference?(reference: string): Promise<ProviderPayment | null>;
   /** Verifies the signature and normalises the envelope. Never trusts an unsigned body. */
   handleWebhook(input: { rawBody: string; signature: string | null }): WebhookEnvelope;
 }

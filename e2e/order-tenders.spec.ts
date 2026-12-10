@@ -337,14 +337,14 @@ for (const { tipCents, timeoutRestart } of [
     expect(sales[1]).toMatchObject({ order_id: sales[0].order_id, expected_amount_cents: totalCents, terminal_id: readerId });
     expect(sales[1].idempotency_key).not.toEqual(sales[0].idempotency_key);
     readerState = "voided";
-    await expect(page.getByRole("alert")).toHaveText("The reader cancelled the payment.");
+    await expect(page.getByRole("alert")).toHaveText("The customer cancelled at the reader.");
     await expect(page.getByRole("button", { name: `Charge ${totalLabel} on the reader` })).toBeEnabled();
     expect(sales).toHaveLength(2);
     return;
   }
   await page.getByRole("button", { name: "Cancel on reader" }).click();
   if (tipCents) {
-    await expect(page.getByRole("alert")).toHaveText("Payarc has not confirmed the request on this reader. The POS cannot send a cancellation yet.");
+    await expect(page.getByText("Cancellation could not be confirmed. You can switch methods or leave.")).toBeVisible();
     readerState = "captured";
     await expect(page.getByText(`Approved · ${totalLabel}`, { exact: true })).toBeVisible();
     await expect.poll(() => screenState.phase).toBe("sign");
@@ -358,12 +358,82 @@ for (const { tipCents, timeoutRestart } of [
     resolveSignature();
     await expect(tablet.getByText("Thank you!", { exact: true })).toBeVisible();
   } else {
-    await expect(page.getByText("Cancellation requested. Waiting for the reader to confirm.")).toBeVisible();
-    await expect(page.getByRole("button", { name: "Cancelling…" })).toBeDisabled();
+    await expect(page.getByText("Cancellation requested. You can switch methods or leave.")).toBeVisible();
     readerState = "voided";
-    await expect(page.getByRole("alert")).toHaveText("The reader cancelled the payment.");
+    await expect(page.getByRole("alert")).toHaveText("The customer cancelled at the reader.");
     await expect(page.getByRole("button", { name: `Charge ${totalLabel} on the reader` })).toBeEnabled();
     await expect(page.locator("output")).toHaveText("Order open");
   }
   expect(sales).toHaveLength(1);
+});
+
+test("refresh, Today’s Orders and Card reader automatically recover an already stuck W001852", async ({ page }) => {
+  const reader = { id: "7d000000-0000-4000-8000-000000000030", label: "PAX A35", payarc_connect: true };
+  const pending = { id: "7d000000-0000-4000-8000-000000000031", amount_cents: 3000, channel: "reader" };
+  const earlier = { ...pending, id: "7d000000-0000-4000-8000-000000000033" };
+  const order = {
+    id: "7d000000-0000-4000-8000-000000000001", order_number: "W001852", customer_name: "Recovery customer",
+    fulfillment_type: "pickup", source: "pos", status: "placed", payment_method: "cash", payment_status: "unpaid",
+    total_cents: 3000, paid_cents: 0, placed_at: "2026-12-10T21:05:46.000Z", promised_at: null, ready_at: null, is_test: false,
+  };
+  let locked = true;
+  const commands: string[] = [];
+  await page.route("**/api/pos/open-orders", (route) => route.fulfill({ json: [order] }));
+  await page.route("**/api/pos/day-orders**", (route) => route.fulfill({ json: {
+    day: "2026-12-10", orders: [{ ...order, customer_phone: null, phone_line: null, subtotal_cents: 3000,
+      discount_cents: 0, delivery_fee_cents: 0, tax_cents: 0, tip_cents: 0, out_for_delivery_at: null,
+      completed_at: null, cancelled_at: null, delivery_address: null, special_instructions: null, taken_by: null,
+      item_count: 1, paid_method: null, card_brand: null, card_last4: null, tendered_cents: null, change_cents: null, paid_at: null }],
+  } }));
+  await page.route("**/api/pos/payment-recovery**", (route) => route.fulfill({ json: { attempts: locked ? [pending, earlier] : [] } }));
+  await page.route("**/api/pos/terminal", async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: [reader] });
+    const body = route.request().postDataJSON();
+    commands.push(body.action);
+    if (body.action === "resume") {
+      // The original submission never returned. Recovery obtains a separate,
+      // authoritative cancellation result before sending a new sale.
+      locked = false;
+      return route.fulfill({ json: { payment_id: pending.id, amount_cents: 3000, state: "voided", resolved_payment_ids: [pending.id, earlier.id] } });
+    }
+    expect(locked).toBe(false);
+    return route.fulfill({ json: { payment_id: "7d000000-0000-4000-8000-000000000032", amount_cents: 3000, state: "captured" } });
+  });
+  await page.goto("/stuck-order");
+  await page.reload();
+  await page.getByRole("button", { name: "Today’s Orders" }).click();
+  await page.getByRole("button", { name: /Recovery customer/ }).click();
+  await page.getByRole("button", { name: /Take payment/ }).click();
+  await expect(page.getByText(/could charge the customer twice/)).toBeVisible();
+  const start = Date.now();
+  await page.getByRole("button", { name: /^Card reader/ }).click();
+  await expect.poll(() => commands, { timeout: 10_000 }).toEqual(["resume", "start"]);
+  expect(Date.now() - start).toBeLessThan(10_000);
+});
+
+test("the cashier can take cash while automatic reader verification never responds", async ({ page }) => {
+  const reader = { id: "7d000000-0000-4000-8000-000000000030", label: "PAX A35", payarc_connect: true };
+  const attempt = { id: "7d000000-0000-4000-8000-000000000031", amount_cents: 3000, channel: "reader" };
+  let unblock: () => void = () => {};
+  const noOriginalReply = new Promise<void>((resolve) => { unblock = resolve; });
+  await page.route("**/api/pos/terminal", async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: [reader] });
+    expect(route.request().postDataJSON().action).toBe("resume");
+    await noOriginalReply;
+    await route.abort();
+  });
+  await page.route("**/api/pos/payment-recovery**", (route) => route.request().method() === "GET"
+    ? route.fulfill({ json: { attempts: [attempt] } })
+    : route.fulfill({ status: 204 }));
+  try {
+    await page.goto("/payarc");
+    const pendingCheck = page.waitForRequest((request) => request.url().endsWith("/api/pos/terminal") && request.method() === "POST");
+    await page.getByRole("button", { name: /^Card reader/ }).click();
+    await pendingCheck;
+    await page.getByRole("button", { name: /^Cash/ }).first().click();
+    await page.getByRole("button", { name: "Continue with another payment" }).click();
+    await page.getByLabel("Cash amount", { exact: true }).fill("30.00");
+    await page.getByRole("button", { name: "Pay $30.00", exact: true }).click();
+    await expect(page.locator("output")).toHaveText("Finished");
+  } finally { unblock(); }
 });

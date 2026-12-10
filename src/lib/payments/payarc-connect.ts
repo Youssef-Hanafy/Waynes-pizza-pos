@@ -1,6 +1,6 @@
 import "server-only";
 
-import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 
 const serialSchema = z.string().regex(/^\d{10}$/);
@@ -142,14 +142,14 @@ export function payarcConnectOutcome(input: unknown, attempt: PayarcConnectAttem
 
 let loginCache: { config: PayarcConnectConfig; token: string; expiresAt: number } | undefined;
 
-export async function payarcConnectAccessToken(config: PayarcConnectConfig) {
+export async function payarcConnectAccessToken(config: PayarcConnectConfig, signal = AbortSignal.timeout(8_000)) {
   if (config.connectToken) return config.connectToken;
   if (loginCache && loginCache.expiresAt > Date.now() &&
       loginCache.config.loginMid === config.loginMid && loginCache.config.email === config.email &&
       loginCache.config.loginOrigin === config.loginOrigin && loginCache.config.apiOrigin === config.apiOrigin &&
       loginCache.config.apiToken === config.apiToken && loginCache.config.clientSecret === config.clientSecret) return loginCache.token;
   const response = await fetch(`${config.loginOrigin}/Login`, {
-    method: "POST", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(8_000),
+    method: "POST", redirect: "error", cache: "no-store", signal,
     headers: { Authorization: `Bearer ${config.apiToken}`, Accept: "application/json", "Content-Type": "application/json" },
     body: JSON.stringify({ Email: config.email, MID: config.loginMid, ClientSecret: config.clientSecret, SecretKey: config.apiToken }),
   });
@@ -164,9 +164,9 @@ export async function payarcConnectAccessToken(config: PayarcConnectConfig) {
   return token;
 }
 
-async function connectRequest(config: PayarcConnectConfig, token: string, path: string, key: string, payload?: object) {
+async function connectRequest(config: PayarcConnectConfig, token: string, path: string, key: string, payload?: object, signal = AbortSignal.timeout(8_000)) {
   const response = await fetch(`${config.apiOrigin}/v3${path}`, {
-    method: payload ? "POST" : "GET", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(8_000),
+    method: payload ? "POST" : "GET", redirect: "error", cache: "no-store", signal,
     headers: { Authorization: `Bearer ${token}`, Accept: "application/json", "Content-Type": "application/json", "X-Idempotency-Key": key },
     ...(payload ? { body: JSON.stringify(payload) } : {}),
   });
@@ -188,19 +188,27 @@ function connectSaleOutcome(reply: ConnectResponse | null): { traceId?: string; 
   return {};
 }
 
-export async function sendPayarcConnectSale(config: PayarcConnectConfig, token: string, attempt: PayarcConnectAttempt) {
+function salePayload(config: PayarcConnectConfig, attempt: PayarcConnectAttempt) {
   const { payarc_connect_ref, payarc_connect_tip_cents: tip, payarc_connect_tax_cents: tax, payarc_connect_serial: terminalId } = attempt.metadata;
   const total = attempt.amount_cents;
-  const payload = {
+  return {
     tenantId: config.mid, terminalId, transactionId: payarc_connect_ref, tenderType: "CREDIT",
     amount: { total, subtotal: total - tip - tax, currency: "USD", tip, tax },
     tipRequestFlag: false, printReceipt: 0,
     callbackURL: `${config.callbackOrigin}/api/payments/payarc-connect/${attempt.id}?key=${callbackKey(config, attempt.id)}`,
   };
-  const send = () => connectRequest(config, token, "/transactions/sale", attempt.id, payload).catch(() => null);
+}
+
+export function payarcSaleFingerprint(config: PayarcConnectConfig, attempt: PayarcConnectAttempt) {
+  return createHash("sha256").update(config.apiOrigin).update(JSON.stringify(salePayload(config, attempt))).digest("hex");
+}
+
+export async function sendPayarcConnectSale(config: PayarcConnectConfig, token: string, attempt: PayarcConnectAttempt, signal?: AbortSignal) {
+  const payload = salePayload(config, attempt);
+  const send = () => connectRequest(config, token, "/transactions/sale", attempt.id, payload, signal).catch(() => null);
   const reply = await send();
   const outcome = connectSaleOutcome(reply);
-  if (outcome.traceId) return outcome;
+  if (outcome.traceId || signal) return outcome;
   // Payarc did not dispatch this command or consume its key. Retry it once.
   if (outcome.rejected === "TERMINAL_STATUS_UNAVAILABLE") return connectSaleOutcome(await send());
   if (outcome.rejected) return outcome;
@@ -214,14 +222,15 @@ export async function sendPayarcConnectSale(config: PayarcConnectConfig, token: 
   return outcome;
 }
 
-export async function readPayarcConnectSale(config: PayarcConnectConfig, token: string, traceId: string) {
-  const result = await connectRequest(config, token, `/transactions/${traceId}`, randomUUID());
+export async function readPayarcConnectSale(config: PayarcConnectConfig, token: string, traceId: string, signal?: AbortSignal) {
+  const result = await connectRequest(config, token, `/transactions/${traceId}`, randomUUID(), undefined, signal);
   return result.ok ? result.body : null;
 }
 
-export async function cancelPayarcConnectSale(config: PayarcConnectConfig, token: string, traceId: string, terminalId: string, key: string = randomUUID()) {
-  const response = await connectRequest(config, token, `/transactions/${traceId}/cancel`, key, { tenantId: config.mid, terminalId });
-  return response.ok;
+export async function cancelPayarcConnectSale(config: PayarcConnectConfig, token: string, traceId: string, terminalId: string, key: string = traceId, signal?: AbortSignal) {
+  const response = await connectRequest(config, token, `/transactions/${traceId}/cancel`, key, { tenantId: config.mid, terminalId }, signal);
+  const confirmed = z.object({ traceId: z.uuid(), response: z.object({ status: z.literal("SUCCESS") }) }).safeParse(response.body);
+  return response.ok && confirmed.success && confirmed.data.traceId.toLowerCase() === traceId.toLowerCase();
 }
 
 export async function checkPayarcConnectReader(config: PayarcConnectConfig) {
