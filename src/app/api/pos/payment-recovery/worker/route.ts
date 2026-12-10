@@ -1,6 +1,7 @@
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { logger } from "@/lib/logging/logger";
 import { recoverPosExcessRefund, recoverPosPayarcPayment } from "@/lib/payments/pos-payment-recovery";
+import { payarcConnectConfig, readPayarcReaderStatus } from "@/lib/payments/payarc-connect";
 import { createServiceSupabaseClient } from "@/lib/supabase/server";
 
 export const maxDuration = 60;
@@ -15,6 +16,16 @@ export async function POST(request: Request) {
     return new Response(null, { status: 401 });
   }
 
+  const body: unknown = await request.json().catch(() => null);
+  if (body && typeof body === "object" && "action" in body && body.action === "reader-status") {
+    const config = payarcConnectConfig();
+    if (!config) return Response.json({ error: "payarc_connect_configuration_unavailable" }, { status: 503 });
+    try {
+      return Response.json(await readPayarcReaderStatus(config), { headers: { "Cache-Control": "no-store" } });
+    } catch {
+      return Response.json({ error: "payarc_connect_authentication_failed" }, { status: 502 });
+    }
+  }
   const jobToken = randomUUID();
   const { data, error } = await service.rpc("wayne_claim_pos_payment_recovery", { job_token: jobToken });
   if (error) return new Response(null, { status: 503 });

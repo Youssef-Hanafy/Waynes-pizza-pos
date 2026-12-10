@@ -229,7 +229,7 @@ export async function handlePayarcConnectPayment(access: CurrentAccess, request:
       const sale = await sendPayarcConnectSale(config, token, attempt);
       if (sale.rejected) {
         const reason = sale.rejected === "TERMINAL_NOT_ON_V3" ? "The reader needs Payarc Connect V3."
-          : sale.rejected === "TERMINAL_OFFLINE" ? "The reader is offline." : "Payarc could not verify the reader connection.";
+          : sale.rejected === "TERMINAL_OFFLINE" ? "Payarc Connect V3 is disconnected. Open Payarc Connect on the PAX." : "Payarc could not verify the reader connection.";
         const state = await saveState(service, attempt.id, { status: "failed", provider_status: sale.rejected, failure_reason: reason });
         return stateResponse(attempt, state, reason);
       }

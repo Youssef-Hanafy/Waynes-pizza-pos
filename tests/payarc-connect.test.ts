@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { reconcilePayarcConnectNotice } from "@/lib/payments/payarc-connect-operation";
 import {
-  checkPayarcConnectReader, payarcConnectCallbackAuthorized, payarcConnectConfig, payarcConnectAccessToken, payarcConnectOutcome,
+  checkPayarcConnectReader, readPayarcReaderStatus, payarcConnectCallbackAuthorized, payarcConnectConfig, payarcConnectAccessToken, payarcConnectOutcome,
   sendPayarcConnectSale, type PayarcConnectAttempt,
 } from "@/lib/payments/payarc-connect";
 
@@ -55,6 +55,19 @@ describe("Payarc Connect V3", () => {
       `https://testpayarcconnectapi.payarc.net/v3/terminals/${config.serial}/connectivity`,
       expect.objectContaining({ headers: expect.objectContaining({ Authorization: "Bearer verified-connect-token" }) }),
     );
+  });
+
+  it("distinguishes an online PAXSTORE device from a disconnected Connect session", async () => {
+    const config = payarcConnectConfig({ ...env, PAYARC_CONNECT_API_TOKEN: "verified-connect-token" })!;
+    const mock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ serialNumber: config.serial, online: false }))
+      .mockResolvedValueOnce(Response.json({ serialNumber: config.serial, online: true, payarcConnectOnline: false }));
+    vi.stubGlobal("fetch", mock);
+    await expect(readPayarcReaderStatus(config)).resolves.toMatchObject({
+      paxstoreOnline: true, connectOnline: false, reportedConnectOnline: false, serialMismatch: false,
+    });
+    expect(mock.mock.calls[0][0]).toMatch(/\/connectivity$/);
+    expect(mock.mock.calls[1][0]).toMatch(/\/status$/);
   });
 
   it("keeps the merchant profile MID for Login separate from the V3 tenant ID", async () => {

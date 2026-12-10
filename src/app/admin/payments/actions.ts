@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requirePermission } from "@/lib/auth/access";
 import { readPaymentConnection } from "@/lib/payments/config";
-import { checkPayarcConnectReader } from "@/lib/payments/payarc-connect";
+import { readPayarcReaderStatus } from "@/lib/payments/payarc-connect";
 import { getPayarcConnectReader } from "@/lib/payments/payarc-connect-operation";
 import { testPaymentConnection } from "@/lib/payments/registry";
 import { paymentErrorMessage } from "@/lib/payments/schemas";
@@ -64,14 +64,19 @@ export async function savePaymentTerminal(form: FormData) {
 
 export async function checkPaxReader() {
   const access = await requirePermission("payments.manage", "/admin/payments");
-  let online: boolean | null;
+  let status: Awaited<ReturnType<typeof readPayarcReaderStatus>>;
   try {
     const setup = await getPayarcConnectReader(access);
     if (!setup?.ready) throw new Error("Register the active PAX serial and complete the Payarc Connect server settings.");
-    online = await checkPayarcConnectReader(setup.config);
-  } catch (error) {
-    return back(error instanceof Error ? error.message : "Payarc Connect could not verify the reader.");
+    status = await readPayarcReaderStatus(setup.config);
+  } catch {
+    return back("Payarc Connect could not verify the reader. Check the active reader and server settings.");
   }
-  if (online !== true) return back(online === false ? "The PAX reader is offline." : "Payarc Connect V3 has not seen the PAX reader yet.");
-  back("The PAX reader is online in Payarc Connect V3.", "saved");
+  if (status.serialMismatch) return back("Payarc returned a different terminal serial. Check the configured reader.");
+  if (status.connectOnline === true) return back(`PAX ending ${status.readerSuffix} is connected to Payarc Connect V3.`, "saved");
+  if (status.paxstoreOnline === true && status.connectOnline === false) {
+    return back(`PAX ending ${status.readerSuffix} is online in PAXSTORE, but its Payarc Connect V3 session is disconnected. Open the Payarc Connect production app on the reader.`);
+  }
+  if (status.connectOnline === false) return back(`PAX ending ${status.readerSuffix} is disconnected from Payarc Connect V3.`);
+  return back(`Payarc Connect V3 could not verify PAX ending ${status.readerSuffix}.`);
 }

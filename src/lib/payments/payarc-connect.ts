@@ -242,3 +242,27 @@ export async function checkPayarcConnectReader(config: PayarcConnectConfig) {
   }
   return parsed.data.online;
 }
+
+/** PAXSTORE presence and Payarc Connect presence answer different questions. */
+export async function readPayarcReaderStatus(config: PayarcConnectConfig) {
+  const token = await payarcConnectAccessToken(config);
+  const terminal = `/terminals/${config.serial}`;
+  const [presence, hardware] = await Promise.all([
+    connectRequest(config, token, `${terminal}/connectivity`, randomUUID()).catch(() => null),
+    connectRequest(config, token, `${terminal}/status`, randomUUID()).catch(() => null),
+  ]);
+  const base = z.object({ serialNumber: serialSchema.optional(), online: z.boolean().nullable() });
+  const connected = base.safeParse(presence?.ok ? presence.body : null);
+  const device = base.extend({ payarcConnectOnline: z.boolean().nullable().optional() }).safeParse(hardware?.ok ? hardware.body : null);
+  const match = (reported: string | undefined) => !reported || reported === config.serial;
+  return {
+    readerSuffix: config.serial.slice(-4),
+    environment: config.environment,
+    paxstoreOnline: device.success && match(device.data.serialNumber) ? device.data.online : null,
+    connectOnline: connected.success && match(connected.data.serialNumber) ? connected.data.online : null,
+    reportedConnectOnline: device.success && match(device.data.serialNumber) ? device.data.payarcConnectOnline ?? null : null,
+    connectivityHttp: presence?.httpStatus ?? null,
+    statusHttp: hardware?.httpStatus ?? null,
+    serialMismatch: (connected.success && !match(connected.data.serialNumber)) || (device.success && !match(device.data.serialNumber)),
+  };
+}
