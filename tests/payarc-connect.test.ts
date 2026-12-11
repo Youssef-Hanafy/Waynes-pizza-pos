@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { reconcilePayarcConnectNotice } from "@/lib/payments/payarc-connect-operation";
 import {
   checkPayarcConnectReader, readPayarcReaderStatus, payarcConnectCallbackAuthorized, payarcConnectConfig, payarcConnectAccessToken, payarcConnectOutcome,
-  sendPayarcConnectSale, type PayarcConnectAttempt,
+  payarcReplyForRecord, readPayarcConnectReply, sendPayarcConnectSale, type PayarcConnectAttempt,
 } from "@/lib/payments/payarc-connect";
 
 vi.mock("server-only", () => ({}));
@@ -162,8 +162,9 @@ describe("Payarc Connect V3", () => {
     expect(payarcConnectOutcome(declined, { ...attempt, terminal_checkout_id: traceId }))
       .toMatchObject({ status: "failed", traceId, providerStatus: "100003 DECLINE / 48-GENERAL ERROR" });
     expect(payarcConnectOutcome({ ...declined, amount: { ...declined.amount, approved: 1 } }, attempt)).toBeNull();
-    expect(payarcConnectOutcome({ ...declined, amount: undefined }, attempt)).toBeNull();
-    expect(payarcConnectOutcome({ ...declined, error: null }, attempt)).toBeNull();
+    // A decline is a decline: no amount or no error code no longer leaves the reader locked.
+    expect(payarcConnectOutcome({ ...declined, amount: undefined }, attempt)).toMatchObject({ status: "failed" });
+    expect(payarcConnectOutcome({ ...declined, error: null }, attempt)).toMatchObject({ status: "failed" });
     expect(payarcConnectOutcome({ ...declined, transactionId: "other" }, attempt)).toBeNull();
     expect(payarcConnectOutcome(declined, { ...attempt, terminal_checkout_id: randomUUID() })).toBeNull();
   });
@@ -172,9 +173,11 @@ describe("Payarc Connect V3", () => {
     expect(payarcConnectOutcome(approval, attempt)).toMatchObject({ status: "captured", traceId, chargeId: "example-charge" });
     for (const change of [
       { transactionId: "other" }, { transType: "REFUND" }, { status: "TIMEOUT" }, { status: "DUP TRANSACTION" },
-      { amount: { ...approval.amount, approved: 2600 } }, { amount: { ...approval.amount, tip: 400 } },
-      { amount: { ...approval.amount, currency: "CAD" } }, { chargeId: undefined },
+      { amount: { ...approval.amount, approved: 2600 } }, { amount: { ...approval.amount, currency: "CAD" } },
     ]) expect(payarcConnectOutcome({ ...approval, ...change }, attempt)).toBeNull();
+    // The full amount was approved: a different tip/tax split or a missing charge id is noted, and the order is paid.
+    expect(payarcConnectOutcome({ ...approval, amount: { ...approval.amount, tip: 400 } }, attempt)).toMatchObject({ status: "captured", flag: "SPLIT_DIFFERS" });
+    expect(payarcConnectOutcome({ ...approval, chargeId: undefined }, attempt)).toMatchObject({ status: "captured", chargeId: `trace:${traceId}`, flag: "NO_CHARGE_ID" });
     expect(payarcConnectOutcome(approval, { ...attempt, terminal_checkout_id: randomUUID() })).toBeNull();
     const unapproved = { ...approval, amount: { ...approval.amount, total: 0, approved: 0, tip: 0, tax: 0 } };
     expect(payarcConnectOutcome({ ...unapproved, status: "DECLINE" }, attempt)).toMatchObject({ status: "failed" });
@@ -291,4 +294,84 @@ describe("same-order recovery with multiple pending attempts", () => {
       expect(answer.resolved.includes(earlier.id)).toBe(state === "captured");
     }
   });
+});
+
+describe("reading every Payarc answer (slip 18, 2026-12-11)", () => {
+  const sent = { ...attempt, terminal_checkout_id: traceId };
+  const base = { traceId, transactionId: attempt.metadata.payarc_connect_ref, transType: "SALE" };
+
+  it("knows when the PAX is still waiting for the card", () => {
+    for (const status of ["PROCESSING", "Pending", "AWAITING CUSTOMER", "awaiting_card", "PIN ENTRY", "IN PROGRESS", "SENT TO TERMINAL"]) {
+      expect(readPayarcConnectReply({ ...base, status }, sent)).toMatchObject({ kind: "working" });
+    }
+  });
+
+  it("matches the sale whatever letter case or nesting Payarc uses", () => {
+    const nested = { traceId: traceId.toUpperCase(), transactionId: attempt.metadata.payarc_connect_ref.toUpperCase(),
+      response: { ...approval, traceId: undefined, transactionId: undefined } };
+    expect(readPayarcConnectReply(nested, sent)).toMatchObject({ kind: "final", status: "captured", traceId });
+  });
+
+  it("closes a timed-out sale that approved nothing, whatever total Payarc lists", () => {
+    const timedOut = { ...base, status: "100001 TIMEOUT", error: { code: "TRANSACTION_FAILED" }, amount: { total: 2700, approved: 0, currency: "USD" } };
+    expect(readPayarcConnectReply(timedOut, sent)).toMatchObject({ kind: "final", status: "failed", failureReason: "The reader timed out before a card was used." });
+  });
+
+  it("never treats money that was approved as not charged", () => {
+    expect(readPayarcConnectReply({ ...approval, status: "TIMEOUT" }, sent)).toMatchObject({ kind: "unclear", check: "CHECK_PARTIAL_APPROVAL" });
+    expect(readPayarcConnectReply({ ...approval, amount: { ...approval.amount, approved: 2600 } }, sent)).toMatchObject({ kind: "unclear", check: "CHECK_APPROVED_AMOUNT_DIFFERS" });
+    expect(readPayarcConnectReply({ ...base, status: "DUP TRANSACTION" }, sent)).toMatchObject({ kind: "unclear", check: "CHECK_DUPLICATE" });
+    expect(readPayarcConnectReply({ ...base, status: "SOMETHING NEW" }, sent)).toMatchObject({ kind: "unclear" });
+  });
+
+  it("keeps a safe copy of the reply for the order history", () => {
+    expect(payarcReplyForRecord({ status: "X", card: { cardNumber: "4111111111111111", last4: "1111" }, token: "secret", long: "a".repeat(500) }))
+      .toEqual({ status: "X", card: { last4: "1111" }, long: "a".repeat(200) });
+  });
+});
+
+describe("freeing the reader when there is no final answer", () => {
+  const sent = { ...attempt, terminal_checkout_id: traceId };
+  const login = () => Response.json({ ErrorCode: 0, BearerTokenInfo: { AccessToken: "access" } });
+  const rpcMock = () => vi.fn(async (name: string) => ({ data: name === "wayne_release_pos_reader_attempt" ? "voided" : name.includes("settle") ? "voided" : true, error: null }));
+
+  it("cancels on Payarc first and is done when Payarc confirms", async () => {
+    const { releaseReaderAttempt } = await import("@/lib/payments/payarc-connect-operation");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(login()).mockResolvedValueOnce(Response.json({ traceId, response: { status: "SUCCESS" } })));
+    const rpc = rpcMock();
+    expect(await releaseReaderAttempt({ rpc } as never, payarcConnectConfig(env)!, sent, "RELEASED_BY_CASHIER", { cancel: true })).toEqual({ state: "voided" });
+    expect(rpc).not.toHaveBeenCalledWith("wayne_release_pos_reader_attempt", expect.anything());
+  });
+
+  it("frees the reader and keeps Payarc's reply when the answer is unclear", async () => {
+    const { releaseReaderAttempt, READER_FREED } = await import("@/lib/payments/payarc-connect-operation");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(login())
+      .mockResolvedValueOnce(new Response(null, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ ...base(), status: "DUP TRANSACTION" })));
+    const rpc = rpcMock();
+    expect(await releaseReaderAttempt({ rpc } as never, payarcConnectConfig(env)!, sent, "RELEASED_BY_CASHIER", { cancel: true }))
+      .toEqual({ state: "voided", reason: READER_FREED });
+    expect(rpc).toHaveBeenCalledWith("wayne_record_payarc_reply", expect.objectContaining({ reply_status: "DUP TRANSACTION" }));
+    expect(rpc).toHaveBeenCalledWith("wayne_release_pos_reader_attempt", expect.objectContaining({
+      target_payment_id: attempt.id, reason_code: "CHECK_DUPLICATE", payarc_said: expect.objectContaining({ status: "DUP TRANSACTION" }),
+    }));
+  });
+
+  it("frees the reader even when Payarc does not answer at all", async () => {
+    const { releaseReaderAttempt } = await import("@/lib/payments/payarc-connect-operation");
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+    const rpc = rpcMock();
+    expect((await releaseReaderAttempt({ rpc } as never, payarcConnectConfig(env)!, sent, "RELEASED_AFTER_WAIT", { cancel: true })).state).toBe("voided");
+    expect(rpc).toHaveBeenCalledWith("wayne_release_pos_reader_attempt", expect.objectContaining({ reason_code: "RELEASED_AFTER_WAIT", payarc_said: null }));
+  });
+
+  it("records an approval it finds instead of freeing", async () => {
+    const { releaseReaderAttempt } = await import("@/lib/payments/payarc-connect-operation");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(login()).mockResolvedValueOnce(Response.json(approval)));
+    const rpc = vi.fn(async (name: string) => ({ data: name.includes("settle") ? "captured" : true, error: null }));
+    expect(await releaseReaderAttempt({ rpc } as never, payarcConnectConfig(env)!, sent, "RELEASED_AFTER_WAIT")).toEqual({ state: "captured" });
+    expect(rpc).not.toHaveBeenCalledWith("wayne_release_pos_reader_attempt", expect.anything());
+  });
+
+  function base() { return { traceId, transactionId: attempt.metadata.payarc_connect_ref, transType: "SALE" }; }
 });

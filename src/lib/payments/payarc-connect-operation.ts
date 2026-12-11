@@ -8,12 +8,13 @@ import { createServiceSupabaseClient } from "@/lib/supabase/server";
 import type { z } from "zod";
 import {
   cancelPayarcConnectSale, payarcConnectAttemptSchema, payarcConnectConfig, payarcConnectAccessToken,
-  payarcConnectNoticeTrace, payarcConnectOutcome, payarcSaleFingerprint, readPayarcConnectSale, sendPayarcConnectSale, type PayarcConnectAttempt, type PayarcConnectConfig,
+  payarcConnectNoticeTrace, payarcConnectOutcome, payarcReplyForRecord, payarcSaleFingerprint, readPayarcConnectReply, readPayarcConnectSale,
+  sendPayarcConnectSale, type PayarcConnectAttempt, type PayarcConnectConfig,
 } from "./payarc-connect";
 
 type Service = ReturnType<typeof createServiceSupabaseClient>;
 type TerminalRequest = z.infer<typeof terminalActionSchema>;
-const attemptFields = "id,terminal_checkout_id,status,amount_cents,metadata";
+const attemptFields = "id,terminal_checkout_id,status,amount_cents,metadata,provider_status,failure_reason";
 
 const stateResponse = (attempt: PayarcConnectAttempt, state = attempt.status, reason?: string) =>
   Response.json({ payment_id: attempt.id, amount_cents: attempt.amount_cents, state, ...(reason ? { reason } : {}) }, { headers: { "Cache-Control": "no-store" } });
@@ -42,17 +43,77 @@ export async function notePosPayment(service: Service, id: string, phase: string
   if (error) logger.warn("pos.payment_recovery_note_failed", { payment_id: id, phase, code: error.code });
 }
 
+/** Shown whenever the POS frees the reader without a final answer (owner, 2026-12-09: never freeze). */
+export const READER_FREED = "No final answer from the card reader, so the reader is free again. Charge again or take cash. If the first card shows up approved later, the POS shows a red alert to refund it.";
+
+/** Keep Payarc's exact reply (once per status) so an unknown answer can be read later. */
+export async function recordPayarcReply(service: Service, id: string, body: unknown, status: string) {
+  const { error } = await service.rpc("wayne_record_payarc_reply", { target_payment_id: id, reply: payarcReplyForRecord(body), reply_status: status });
+  if (error) logger.warn("pos.payarc_reply_not_saved", { payment_id: id, code: error.code });
+}
+
 export async function applyPayarcConnectOutcome(service: Service, attempt: PayarcConnectAttempt, body: unknown) {
-  const result = payarcConnectOutcome(body, attempt);
-  if (!result) {
-    if (attempt.status === "pending") await notePosPayment(service, attempt.id, "unknown", body ? "UNRECOGNIZED_READER_RESULT" : "READER_STATUS_UNAVAILABLE");
-    return attempt.status;
+  const reply = readPayarcConnectReply(body, attempt);
+  if (reply?.kind === "final") {
+    const state = await saveState(service, attempt.id, {
+      status: reply.status, trace_id: reply.traceId, provider_status: reply.providerStatus,
+      charge_id: reply.chargeId, card_brand: reply.card?.brand, card_last4: reply.card?.last4,
+      failure_reason: reply.failureReason,
+    });
+    if (reply.flag) await recordPayarcReply(service, attempt.id, body, `${reply.providerStatus} · ${reply.flag}`);
+    return state;
   }
-  return saveState(service, attempt.id, {
-    status: result.status, trace_id: result.traceId, provider_status: result.providerStatus,
-    charge_id: result.chargeId, card_brand: result.card?.brand, card_last4: result.card?.last4,
-    failure_reason: result.failureReason,
+  if (body) {
+    await recordPayarcReply(service, attempt.id, body, reply?.providerStatus ?? "NOT_THIS_SALE");
+    logger.warn("payarc_connect.unresolved_result", { payment_id: attempt.id, status: reply?.providerStatus ?? "unreadable" });
+  }
+  if (attempt.status === "pending") {
+    await notePosPayment(service, attempt.id, reply?.kind === "working" ? "processing" : "unknown",
+      !body ? "READER_STATUS_UNAVAILABLE" : !reply ? "UNRECOGNIZED_READER_RESULT"
+        : reply.kind === "unclear" && reply.check ? reply.check : `PAYARC_${reply.providerStatus}`);
+  }
+  return attempt.status;
+}
+
+/**
+ * Never freeze (owner, 2026-12-09): ask Payarc once more (cancel first when
+ * asked) and, with still no final answer, free the reader. The attempt becomes
+ * voided RELEASED_UNCONFIRMED and the worker keeps checking it; a late
+ * approval is recorded and flagged as a possible double charge.
+ */
+export async function releaseReaderAttempt(
+  service: Service, config: PayarcConnectConfig, attempt: PayarcConnectAttempt, reason: string,
+  options: { cancel?: boolean; signal?: AbortSignal; getToken?: () => Promise<string> } = {},
+): Promise<{ state: PayarcConnectAttempt["status"]; reason?: string }> {
+  if (attempt.status !== "pending") return { state: attempt.status };
+  const signal = options.signal ?? AbortSignal.timeout(6_000);
+  let said: unknown = null;
+  let code = reason;
+  const trace = attempt.terminal_checkout_id;
+  if (trace && attempt.metadata.environment === config.environment && attempt.metadata.payarc_connect_serial === config.serial) {
+    try {
+      const token = await (options.getToken ?? (() => payarcConnectAccessToken(config, signal)))();
+      if (options.cancel) {
+        try {
+          if (await cancelPayarcConnectSale(config, token, trace, config.serial, trace, signal)) {
+            return { state: await saveState(service, attempt.id, { status: "voided", trace_id: trace, provider_status: "CANCELLED" }) };
+          }
+        } catch { /* an unconfirmed cancel still frees the reader below */ }
+      }
+      said = await readPayarcConnectSale(config, token, trace, signal);
+      const reply = readPayarcConnectReply(said, attempt);
+      if (reply?.kind === "final") return { state: await applyPayarcConnectOutcome(service, attempt, said) };
+      if (said) await recordPayarcReply(service, attempt.id, said, reply?.providerStatus ?? "NOT_THIS_SALE");
+      if (reply?.kind === "unclear" && reply.check) code = reply.check;
+    } catch { /* Payarc did not answer: free the reader anyway */ }
+  }
+  const { data, error } = await service.rpc("wayne_release_pos_reader_attempt", {
+    target_payment_id: attempt.id, reason_code: code, payarc_said: said ? payarcReplyForRecord(said) : null,
   });
+  if (error) throw new Error("The reader could not be freed.");
+  logger.warn("pos.reader_released", { payment_id: attempt.id, code });
+  const state = (data ?? "voided") as PayarcConnectAttempt["status"];
+  return state === "voided" ? { state, reason: READER_FREED } : { state };
 }
 
 export async function reconcilePayarcConnectNotice(service: Service, config: PayarcConnectConfig, attempt: PayarcConnectAttempt, notice: unknown) {
@@ -142,10 +203,11 @@ export async function recoverReaderForCheckout(
   // A stuck status request must leave time for the separately authenticated
   // cancellation endpoint to confirm whether the old sale can be released.
   const first = await readPayarcConnectSale(config, token, trace, readBudget).catch(() => null);
-  const known = payarcConnectOutcome(first, current);
-  if (known) return applyPayarcConnectOutcome(service, current, first);
-  const reportedStatus = first && typeof first === "object" && "status" in first ? first.status : null;
-  if (typeof reportedStatus === "string" && ["PROCESSING", "PIN ENTRY", "AWAITING CUSTOMER"].includes(reportedStatus.trim().toUpperCase())) return "pending";
+  const reply = readPayarcConnectReply(first, current);
+  if (reply?.kind === "final") return applyPayarcConnectOutcome(service, current, first);
+  if (reply?.kind === "working") return "pending";
+  // Keep Payarc's reply on record even when it is not a final answer.
+  if (first) await applyPayarcConnectOutcome(service, current, first);
   if (signal.aborted || !stale || !attempt.terminal_checkout_id) return "pending";
   await notePosPayment(service, attempt.id, "cancel_requested");
   try {
@@ -188,7 +250,6 @@ export async function handlePayarcConnectPayment(access: CurrentAccess, request:
   const { config, reader } = setup;
   if (request.terminal_id !== reader.id) return Response.json({ error: "That reader is unavailable at this counter." }, { status: 404 });
   const service = createServiceSupabaseClient();
-  if (request.action === "release") return Response.json({ error: "Check or cancel the earlier payment from the recovery controls." }, { status: 409 });
   if (request.action === "start") {
     if (!request.expected_amount_cents) return Response.json({ error: "Review the total before sending it to the reader." }, { status: 400 });
     const connection = await readPaymentConnection("online", { workspaceId: access.workspace_id!, locationId: config.locationId });
@@ -197,11 +258,13 @@ export async function handlePayarcConnectPayment(access: CurrentAccess, request:
     }
     const { data: dispatch } = await service.from("pos_reader_dispatch").select("payment_id,expires_at").eq("terminal_id", reader.id).maybeSingle();
     if (dispatch && Date.parse(dispatch.expires_at) <= Date.now()) {
-      // Expiry permits a status check. It does not prove the reader is idle.
+      // The earlier sale's send window is over: ask Payarc once (cancel first)
+      // and free the reader whatever the answer (owner, 2026-12-09).
       try {
         const previous = await readPayarcConnectAttempt(service, dispatch.payment_id);
-        if (previous) await reconcilePayarcConnectAttempt(service, config, previous);
+        if (previous) await releaseReaderAttempt(service, config, previous, "RELEASED_FOR_NEXT_SALE", { cancel: true, signal: AbortSignal.timeout(5_000) });
       } catch {
+        // The database frees an expired lock by itself when the sale begins.
         logger.warn("pos.reader_prior_check_failed", { terminal_id: reader.id, payment_id: dispatch.payment_id });
       }
     }
@@ -211,7 +274,7 @@ export async function handlePayarcConnectPayment(access: CurrentAccess, request:
       expected_cents: request.expected_amount_cents, split_cents: request.amount_cents ?? null, actor_id: access.profile_id,
     });
     if (error || !data) return Response.json({ error: error?.code === "55P03"
-      ? "This reader is finishing an earlier payment. You can take cash or use another method."
+      ? "The reader is showing another sale right now. Cancel it on that screen, wait a few seconds, or take cash."
       : error ? paymentErrorMessage(error) : "The reader payment could not be opened.", retryable_start: ["55P03", "40001", "22023", "PWA01"].includes(error?.code ?? "") }, { status: 409 });
     const attempt = payarcConnectAttemptSchema.parse(data);
     if (data.duplicate) return stateResponse(attempt);
@@ -277,28 +340,77 @@ export async function handlePayarcConnectPayment(access: CurrentAccess, request:
     });
     if (!pending.length) return Response.json({ state: "pending" });
     let login: ReturnType<typeof payarcConnectAccessToken> | undefined;
+    const token = (signal: AbortSignal) => () => login ??= payarcConnectAccessToken(config, signal);
     const { result, resolved } = await recoverOrderReaderAttempts(pending, dispatch.data,
-      (attempt, stale, replay, signal, onTrace) => recoverReaderForCheckout(service, config, attempt, stale, replay, signal, onTrace,
-        () => login ??= payarcConnectAccessToken(config, signal)));
-    const incomplete = pending.length !== open.data.length && result.state !== "captured";
+      (attempt, stale, replay, signal, onTrace) => recoverReaderForCheckout(service, config, attempt, stale, replay, signal, onTrace, token(signal)),
+      AbortSignal.timeout(5_000));
+    if (result.state === "captured") {
+      return Response.json({ state: "captured", payment_id: result.attempt.id, amount_cents: result.attempt.amount_cents,
+        resolved_payment_ids: resolved, reader_ready: false }, { headers: { "Cache-Control": "no-store" } });
+    }
+    // Never freeze: only a sale still inside its live send window keeps the
+    // reader. Every other unclear attempt is freed right now.
+    const liveOwner = dispatch.data && Date.parse(dispatch.data.expires_at) > Date.now() ? dispatch.data.payment_id : null;
+    const stuck = pending.filter((attempt) => !resolved.includes(attempt.id) && attempt.id !== liveOwner);
+    const freeing = AbortSignal.timeout(3_500);
+    const released = await Promise.all(stuck.map(async (attempt) => {
+      try { return { attempt, ...(await releaseReaderAttempt(service, config, attempt, "RELEASED_ON_REOPEN", { cancel: true, signal: freeing, getToken: token(freeing) })) }; }
+      catch { logger.warn("pos.reader_release_failed", { payment_id: attempt.id }); return { attempt, state: "pending" as const }; }
+    }));
+    const approved = released.find(({ state }) => state === "captured");
+    if (approved) {
+      return Response.json({ state: "captured", payment_id: approved.attempt.id, amount_cents: approved.attempt.amount_cents,
+        resolved_payment_ids: [...resolved, approved.attempt.id], reader_ready: false }, { headers: { "Cache-Control": "no-store" } });
+    }
+    const freed = released.filter(({ state }) => state !== "pending").map(({ attempt }) => attempt.id);
+    const allResolved = [...resolved, ...freed];
+    const stillOpen = pending.filter((attempt) => !allResolved.includes(attempt.id));
+    const incomplete = pending.length !== open.data.length;
+    if (!stillOpen.length && !incomplete) {
+      const wasFreed = released.some(({ reason }) => reason === READER_FREED);
+      return Response.json({ state: wasFreed ? "voided" : result.state === "pending" ? "voided" : result.state,
+        payment_id: result.attempt.id, amount_cents: result.attempt.amount_cents, resolved_payment_ids: allResolved, reader_ready: false,
+        ...(wasFreed ? { reason: READER_FREED, released: true } : {}) }, { headers: { "Cache-Control": "no-store" } });
+    }
     return Response.json({
-      state: incomplete ? "pending" : result.state,
+      state: "pending",
       payment_id: result.attempt.id, amount_cents: result.attempt.amount_cents,
-      resolved_payment_ids: resolved, reader_ready: result.readerReady && !incomplete,
+      resolved_payment_ids: allResolved, reader_ready: result.readerReady && !incomplete && result.attempt.id === liveOwner,
     }, { headers: { "Cache-Control": "no-store" } });
   }
   query = request.payment_id ? query.eq("id", request.payment_id) : query.eq("idempotency_key", request.idempotency_key);
   const { data, error } = await query.maybeSingle();
   if (error || !data) return Response.json({ error: "No matching reader attempt could be loaded." }, { status: error ? 503 : 404 });
   const attempt = payarcConnectAttemptSchema.parse(data);
-  if (attempt.status !== "pending") return stateResponse(attempt);
-  const cancel = request.action === "cancel";
-  if (cancel) await notePosPayment(service, attempt.id, "cancel_requested");
+  if (attempt.status !== "pending") return stateResponse(attempt, attempt.status, releasedReason(attempt));
+  if (request.action === "cancel" || request.action === "release") {
+    // Cancel = free the reader now (owner, 2026-12-11). A sale that never
+    // reached Payarc is closed by the note; anything else is cancelled on
+    // Payarc, read once, and freed if there is still no final answer.
+    await notePosPayment(service, attempt.id, "cancel_requested");
+    const current = (await readPayarcConnectAttempt(service, attempt.id).catch(() => null)) ?? attempt;
+    if (current.status !== "pending") return stateResponse(current, current.status, releasedReason(current));
+    try {
+      const freed = await releaseReaderAttempt(service, config, current, request.action === "cancel" ? "RELEASED_BY_CASHIER" : "RELEASED_AFTER_WAIT", { cancel: true });
+      return stateResponse(current, freed.state, freed.reason);
+    } catch {
+      await notePosPayment(service, attempt.id, "cancel_requested", "READER_RELEASE_INTERRUPTED");
+      return stateResponse(attempt);
+    }
+  }
   try {
-    const current = cancel ? (await readPayarcConnectAttempt(service, attempt.id)) ?? attempt : attempt;
-    return stateResponse(current, await reconcilePayarcConnectAttempt(service, config, current, cancel));
+    const state = await reconcilePayarcConnectAttempt(service, config, attempt);
+    if (state === "pending") return stateResponse(attempt, state);
+    // Say what happened (a timeout is not "declined").
+    const settled = await readPayarcConnectAttempt(service, attempt.id).catch(() => null);
+    return stateResponse(attempt, state, settled ? releasedReason(settled) : undefined);
   } catch {
-    await notePosPayment(service, attempt.id, cancel ? "cancel_requested" : "unknown", "READER_STATUS_INTERRUPTED");
+    await notePosPayment(service, attempt.id, "unknown", "READER_STATUS_INTERRUPTED");
     return stateResponse(attempt);
   }
+}
+
+function releasedReason(attempt: PayarcConnectAttempt) {
+  return attempt.provider_status === "RELEASED_UNCONFIRMED" ? READER_FREED
+    : attempt.status === "failed" ? attempt.failure_reason ?? undefined : undefined;
 }

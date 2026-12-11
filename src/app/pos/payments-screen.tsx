@@ -31,7 +31,44 @@ const readerPaymentSchema = z.object({
   reason: z.string().optional(),
   resolved_payment_ids: z.array(z.uuid()).optional(),
   reader_ready: z.boolean().optional(),
+  /** The earlier sale had no final answer and the reader was freed (owner, 2026-12-09: never freeze). */
+  released: z.boolean().optional(),
 });
+
+const alertsSchema = z.object({ alerts: z.array(z.object({
+  payment_id: z.uuid(), ticket: z.string(), amount_cents: z.number().int(), kind: z.enum(["double_charge", "check"]), code: z.string().nullable(),
+})) });
+
+/**
+ * Red alerts (owner, 2026-12-09): a freed reader sale that Payarc approved
+ * after the order was paid another way, or a Payarc answer a person must check.
+ * Handled hides it once the extra charge was refunded (or checked) in Payarc.
+ */
+function PaymentAlerts() {
+  const [alerts, setAlerts] = useState<z.infer<typeof alertsSchema>["alerts"]>([]);
+  const load = useCallback(async () => {
+    try {
+      const response = await fetch("/api/pos/payment-recovery?alerts=1", { cache: "no-store", signal: AbortSignal.timeout(5_000) });
+      const parsed = alertsSchema.safeParse(response.ok ? await response.json() : null);
+      if (parsed.success) setAlerts(parsed.data.alerts);
+    } catch { /* the alert comes back on the next check */ }
+  }, []);
+  useEffect(() => {
+    const first = window.setTimeout(() => { void load(); }, 0);
+    const timer = window.setInterval(() => { void load(); }, 60_000);
+    return () => { window.clearTimeout(first); window.clearInterval(timer); };
+  }, [load]);
+  if (!alerts.length) return null;
+  return <div className="mb-2 grid gap-1" role="alert">
+    {alerts.map((alert) => <div className="flex flex-wrap items-center gap-2 rounded-xl bg-wayne-alert-soft p-2 font-bold text-wayne-alert" key={alert.payment_id}>
+      <span className="mr-auto">{alert.kind === "double_charge"
+        ? `Possible double charge on ${alert.ticket} · refund ${formatCents(alert.amount_cents)} in Payarc`
+        : `Check Payarc for ${alert.ticket} · ${formatCents(alert.amount_cents)} (${(alert.code ?? "").replace(/^CHECK_/, "").replaceAll("_", " ").toLowerCase()})`}</span>
+      <Button onClick={() => { void fetch("/api/pos/payment-recovery", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "handled", payment_id: alert.payment_id }) }).then(() => load()).catch(() => load()); }} size="sm" variant="secondary">Handled</Button>
+    </div>)}
+  </div>;
+}
 
 function useTerminals() {
   const [terminals, setTerminals] = useState<Terminal[] | null>(null);
@@ -181,6 +218,7 @@ export function PaymentsScreen({ timeZone, initialOrderId = null, keyedCardConfi
     return <div className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto bg-wayne-cream-deep p-2">
       <section aria-label="Take payment" className="w-full rounded-3xl border border-wayne-border bg-white px-4 py-3 shadow-xl">
         <div className="mb-2 flex justify-end"><Button onClick={() => { setFocused(false); setDone(null); }} size="sm" variant="secondary">‹ All payments</Button></div>
+        <PaymentAlerts />
         {done ? <PaidSummary done={done} onNext={() => { setDone(null); setFocused(false); }} />
           : selected ? <PaymentPage keyedCardConfig={keyedCardConfig} key={selected.id} onAddItems={onAddItems ? () => onAddItems(selected) : undefined} onCheckoutLock={setActiveCheckout} onDrawerChanged={loadDrawer} onPaid={finished} order={selected} shiftId={shiftId} readerSetup={readerSetup} />
           : <p className="p-6 text-center font-bold text-wayne-muted">Loading the order…</p>}
@@ -192,6 +230,7 @@ export function PaymentsScreen({ timeZone, initialOrderId = null, keyedCardConfi
     <section aria-label="Orders to pay" className="flex flex-col rounded-2xl bg-white p-3 shadow-sm lg:min-h-0">
       <div className="flex items-center justify-between gap-2"><h1 className="text-2xl font-black">Payments</h1><span className="text-sm font-bold text-wayne-muted">{unpaid.length} unpaid</span></div>
       {listError ? <p className="mt-2 rounded-xl bg-wayne-alert-soft p-2 text-sm font-bold text-wayne-alert" role="alert">{listError}</p> : null}
+      <div className="mt-2"><PaymentAlerts /></div>
       <ul className="mt-3 grid gap-2 pr-1 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
         {unpaid.map(row)}
         {loaded && !unpaid.length && !listError ? <li className="rounded-xl border border-dashed border-wayne-border p-6 text-center text-wayne-muted">Every open order is paid.</li> : null}
@@ -276,6 +315,9 @@ function PaymentPage({ order: openedOrder, shiftId, readerSetup, onCheckoutLock,
   useEffect(() => {
     if (openedOrder.payment_status !== "paid") showOnCustomerScreen({ phase: "pay", order_number: ticketNumber(openedOrder), total_cents: openedOrder.total_cents - paidBefore });
   }, [openedOrder, paidBefore]);
+  // Leaving the payment page never leaves the customer screen on "pay" (slip 18, 2026-12-11).
+  // A finished payment's thank-you is kept by the display link itself.
+  useEffect(() => () => { showOnCustomerScreen({ phase: "idle" }); }, []);
   const tipDone = useCallback((next: OpenOrder) => { setOrder(next); setTipAsked(true); }, []);
   const onPaid = useCallback((done: Done) => {
     wakePrintStation();
@@ -324,7 +366,7 @@ function PaymentPage({ order: openedOrder, shiftId, readerSetup, onCheckoutLock,
       const response = await fetch("/api/pos/terminal", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "resume", order_id: order.id, terminal_id: reader.id, idempotency_key: uuid() }),
-        signal: AbortSignal.timeout(9_000),
+        signal: AbortSignal.timeout(14_000),
       });
       if (selection !== tenderSequence.current) return;
       if (!response.ok) throw new Error(await readError(response, "The earlier reader payment could not be verified."));
@@ -336,15 +378,18 @@ function PaymentPage({ order: openedOrder, shiftId, readerSetup, onCheckoutLock,
       } else if (previous.state === "pending" && previous.reader_ready && previous.payment_id && previous.amount_cents) {
         setTipRouteTaken("card");
         setCardPayment({ amountCents: previous.amount_cents, partial: previous.amount_cents < due, resumeId: previous.payment_id });
+      } else if (previous.released) {
+        // Never freeze: the reader is free. Say so; one tap on Pay charges again.
+        setError(previous.reason ?? "The earlier card attempt had no final answer, so the reader was freed. Tap Pay to charge again, or take cash.");
       } else if (previous.state === "pending") {
-        setError("The earlier reader payment could not be confirmed. You can take another tender or leave while it is checked.");
+        setError("The earlier reader payment could not be confirmed. Tap Cancel to free the reader, or take cash.");
       } else if ((previous.state === "failed" || previous.state === "voided") && previous.amount_cents === due) {
         // Explicit selection of Card reader authorizes a safe retry of the same visible total.
         setTipRouteTaken("card");
         setCardPayment({ amountCents: due, partial: false });
       }
     } catch {
-      if (selection === tenderSequence.current) setError("The reader has not confirmed the earlier payment. You can take another tender or leave.");
+      if (selection === tenderSequence.current) setError("The register couldn't reach the server to check the reader. Take cash, or tap Card reader again.");
     } finally {
       if (selection === tenderSequence.current) { setBusy(false); void refreshRecovery(); }
     }
@@ -557,7 +602,26 @@ function CardTender({ amountCents, order, terminals, busy, setBusy, onError, onP
         action = "status";
         await new Promise((resolve) => setTimeout(resolve, pax ? 4000 : 2500));
       }
-      throw new Error("The reader did not answer in time. Check it before charging again.");
+      if (!alive.current) return;
+      // Never freeze (owner, 2026-12-09): out of time -> cancel on Payarc, ask
+      // once more, and free the reader. A late approval becomes a red alert.
+      if (pax && attemptId.current) {
+        setNote("No answer from the reader. Freeing it…");
+        const freed = await callReader("release").then(async (response) => response.ok ? readerPaymentSchema.safeParse(await response.json()) : null).catch(() => null);
+        if (!alive.current) return;
+        if (freed?.success && freed.data.state === "captured") {
+          onPaid({ order: { ...order, total_cents: freed.data.amount_cents ?? order.total_cents }, method: "card", changeCents: 0, tenderedCents: null });
+          return;
+        }
+        if (freed?.success && freed.data.state !== "pending") {
+          attemptId.current = undefined;
+          requestKey.current = `pos-terminal-${order.id}-${uuid()}`;
+          setChecking(false);
+          if (resumeId) onResolved();
+          throw new Error(freed.data.reason ?? "The reader didn't answer, so it was freed. Charge again or take cash.");
+        }
+      }
+      throw new Error("The reader did not answer in time. Tap Cancel on reader to free it, or take cash.");
     } catch (cause) {
       if (alive.current) onError(cause instanceof DOMException ? "The reader has not confirmed the payment. You can switch methods or leave." : cause instanceof Error ? cause.message : "The card reader could not be reached.");
     } finally {
@@ -566,7 +630,7 @@ function CardTender({ amountCents, order, terminals, busy, setBusy, onError, onP
     }
   }
 
-  function callReader(action: "start" | "status" | "cancel") {
+  function callReader(action: "start" | "status" | "cancel" | "release") {
     return fetch("/api/pos/terminal", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -594,13 +658,23 @@ function CardTender({ amountCents, order, terminals, busy, setBusy, onError, onP
       if (!alive.current) return;
       if (!response.ok) throw new Error("The reader could not confirm cancellation.");
       const result = readerPaymentSchema.parse(await response.json());
-      if (result.state === "pending") setNote("Cancellation requested. You can switch methods or leave.");
-      else {
-        setNote("Reader responded. Checking the payment…");
-        if (!inFlight.current) void sendToReader();
+      if (result.state === "pending") setNote("The reader could not be freed yet. Take cash, or tap Cancel on reader again.");
+      else if (result.state === "captured") {
+        onPaid({ order: { ...order, total_cents: result.amount_cents ?? order.total_cents }, method: "card", changeCents: 0, tenderedCents: null });
+      } else if (inFlight.current) {
+        // The waiting loop reads the same result on its next check and resets itself.
+        setNote("Cancelled on the reader. Freeing it…");
+      } else {
+        // Freed: ready for a new charge straight away.
+        attemptId.current = undefined;
+        requestKey.current = `pos-terminal-${order.id}-${uuid()}`;
+        setChecking(false);
+        setNote("");
+        if (resumeId) onResolved();
+        onError(result.reason ?? "Cancelled. The reader is free — charge again or take cash.");
       }
     } catch {
-      if (alive.current) setNote("Cancellation could not be confirmed. You can switch methods or leave.");
+      if (alive.current) setNote("The register couldn't reach the server. Take cash, or tap Cancel on reader again.");
     }
   }
 

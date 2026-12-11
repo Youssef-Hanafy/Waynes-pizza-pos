@@ -116,7 +116,15 @@ describe("PAX A35 payment ledger", () => {
     const traceId = randomUUID();
     await api.rpc("wayne_settle_payarc_connect_payment", { target_payment_id: attempt.id, payload: { status: "pending", trace_id: traceId } });
     await db.admin.query("update public.pos_reader_dispatch set expires_at=now()-interval '1 second' where payment_id=$1", [attempt.id]);
-    expect((await start(second.orderId, second.amount)).error?.code).toBe("55P03");
+    // Never freeze (2026-12-11, slip 18): the expired attempt is freed for the next sale, not kept as a lock.
+    const next = await start(second.orderId, second.amount);
+    expect(next.error).toBeNull();
+    const freed = await db.admin.query("select p.status,p.provider_status,r.phase from public.payments p join public.pos_payment_recovery r on r.payment_id=p.id where p.id=$1", [attempt.id]);
+    expect(freed.rows[0]).toEqual({ status: "voided", provider_status: "RELEASED_UNCONFIRMED", phase: "review" });
+    const nextAttempt = payarcConnectAttemptSchema.parse(next.data);
+    expect(await applyPayarcConnectOutcome(api, nextAttempt, {
+      traceId: randomUUID(), transactionId: nextAttempt.metadata.payarc_connect_ref, status: "100002 ABORTED", amount: { total: 0, approved: 0, currency: "USD" },
+    })).toBe("voided");
     for (const order of [first, second]) {
       await db.admin.query("begin; set local role authenticated");
       try {
@@ -155,13 +163,13 @@ describe("PAX A35 payment ledger", () => {
     expect(settled.error).toBeNull();
     const order = await db.admin.query("select payment_status,public.wayne_order_paid_cents(id) as paid from public.orders where id=$1", [first.orderId]);
     expect(order.rows[0]).toEqual({ payment_status: "paid", paid: first.amount });
-    const event = await db.admin.query("select count(*)::int as count from public.order_events where order_id=$1 and event_type='payment.alternative_tender_started'", [first.orderId]);
+    const event = await db.admin.query("select count(*)::int as count from public.order_events where order_id=$1 and event_type='payment.reader_released'", [first.orderId]);
     expect(event.rows[0].count).toBe(1);
   });
 
   it("backfills a pre-deployment reader lock and preserves unknown rows through a worker crash", async () => {
     const file = "20270103080000_pos_payment_recovery.sql";
-    const legacy = await startTipPostgres({ skipMigration: file });
+    const legacy = await startTipPostgres({ skipMigration: [file, "20270104080000_pos_reader_never_freeze.sql"] });
     try {
       const original = await legacy.fixture();
       const reader = randomUUID();

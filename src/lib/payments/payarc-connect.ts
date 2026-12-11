@@ -78,66 +78,146 @@ const attemptSchema = z.object({
 export { attemptSchema as payarcConnectAttemptSchema };
 export type PayarcConnectAttempt = z.infer<typeof attemptSchema>;
 
+const uuidText = z.uuid().transform((value) => value.toLowerCase());
 const noticeSchema = z.object({
-  traceId: z.uuid(),
-  transactionId: z.string(),
-  transType: z.literal("SALE").optional(),
+  traceId: uuidText,
+  transactionId: z.string().trim(),
+  transType: z.string().trim().toUpperCase().pipe(z.literal("SALE")).optional(),
 });
 
+/**
+ * Payarc sometimes nests the sale under `response`, `transaction`, `data` or
+ * `result`. Lift the nested fields next to the ids so every shape reads the same.
+ */
+function flattenReply(input: unknown): unknown {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return input;
+  const top = input as Record<string, unknown>;
+  if (typeof top.status === "string") return top;
+  for (const key of ["response", "transaction", "data", "result"]) {
+    const inner = top[key];
+    if (inner && typeof inner === "object" && !Array.isArray(inner) && typeof (inner as Record<string, unknown>).status === "string") {
+      return { ...top, ...(inner as Record<string, unknown>), traceId: top.traceId ?? (inner as Record<string, unknown>).traceId,
+        transactionId: top.transactionId ?? (inner as Record<string, unknown>).transactionId };
+    }
+  }
+  return top;
+}
+
+const sameRef = (reply: string, ref: string) => reply.toLowerCase() === ref.toLowerCase();
+
 export function payarcConnectNoticeTrace(input: unknown, attempt: PayarcConnectAttempt) {
-  const notice = noticeSchema.safeParse(input);
-  if (!notice.success || notice.data.transactionId !== attempt.metadata.payarc_connect_ref ||
-      (attempt.terminal_checkout_id && notice.data.traceId !== attempt.terminal_checkout_id)) return null;
+  const notice = noticeSchema.safeParse(flattenReply(input));
+  if (!notice.success || !sameRef(notice.data.transactionId, attempt.metadata.payarc_connect_ref) ||
+      (attempt.terminal_checkout_id && notice.data.traceId !== attempt.terminal_checkout_id.toLowerCase())) return null;
   return notice.data.traceId;
 }
 
 const outcomeSchema = noticeSchema.extend({
   status: z.string(),
   error: z.object({ code: z.string() }).nullish().catch(undefined),
-  chargeId: z.string().trim().min(1).max(200).nullish(),
+  chargeId: z.string().trim().min(1).max(200).nullish().catch(undefined),
   amount: z.object({
     total: z.number().int(),
     approved: z.number().int(),
-    currency: z.literal("USD"),
+    currency: z.string().trim().toUpperCase().optional(),
     tip: z.number().int().nullish(),
     tax: z.number().int().nullish(),
-  }).optional(),
+  }).optional().catch(undefined),
   card: z.object({
     last4: z.string().regex(/^\d{4}$/).optional(),
     brand: z.string().regex(/^[a-z0-9 _-]{1,30}$/i).optional(),
   }).optional().catch(undefined),
 });
 
-export function payarcConnectOutcome(input: unknown, attempt: PayarcConnectAttempt) {
-  const result = outcomeSchema.safeParse(input);
-  if (!result.success) return null;
-  const { traceId, transactionId, status, chargeId, amount, card, error } = result.data;
-  if (transactionId !== attempt.metadata.payarc_connect_ref ||
-      (attempt.terminal_checkout_id && traceId !== attempt.terminal_checkout_id)) return null;
+type FinalReply = {
+  status: "captured" | "failed" | "voided"; traceId: string; providerStatus: string;
+  chargeId?: string; card?: { last4?: string; brand?: string }; failureReason?: string; flag?: string;
+};
+/**
+ * What a Payarc reply means for one reader attempt:
+ * - final: approved / declined / cancelled. Record it.
+ * - working: the PAX is still waiting for the card. Keep the sale open.
+ * - unclear: Payarc answered but it isn't a final answer. Free the reader when
+ *   the POS stops waiting, keep checking, and flag `check` replies for a person.
+ * null means the reply is not about this sale (or not readable at all).
+ */
+export type PayarcConnectReply =
+  | ({ kind: "final" } & FinalReply)
+  | { kind: "working"; traceId: string; providerStatus: string }
+  | { kind: "unclear"; traceId: string; providerStatus: string; check?: string };
 
-  const outcome = status.trim().toUpperCase();
-  if (["APPROVED", "SUCCESS"].includes(outcome)) {
-    if (!chargeId || !amount || amount.total !== attempt.amount_cents || amount.approved !== attempt.amount_cents ||
-        (amount.tip ?? 0) !== attempt.metadata.payarc_connect_tip_cents ||
-        (amount.tax ?? 0) !== attempt.metadata.payarc_connect_tax_cents) return null;
-    return { status: "captured", traceId, providerStatus: outcome, chargeId, card };
+const WORKING = /^(PROCESSING|PENDING|IN[ _]PROGRESS|AWAITING([ _]CUSTOMER|[ _]CARD)?|WAITING([ _]FOR[ _](CARD|CUSTOMER))?|PIN[ _]ENTRY|SENT([ _]TO[ _]TERMINAL)?|INITIATED|STARTED|CARD[ _]READ|READING[ _]CARD|AUTHORIZING|SUBMITTED)$/;
+const APPROVED = /^(?:\d+\s+)?(APPROVED|APPROVAL|SUCCESS|SUCCEEDED|CAPTURED|COMPLETED?|PARTIAL(LY)?[ _]APPROVED)\b/;
+const DECLINED = /^(?:\d+\s+)?(DECLINED?|DENIED|REJECTED|CARD[ _]DECLINED|INSUFFICIENT)/;
+const CANCELLED = /^(?:\d+\s+)?(CANCELL?ED|ABORTED|USER[ _]CANCELL?ED|VOIDED|REVERSED)\b/;
+const TIMED_OUT = /^(?:\d+\s+)?(TIME[ _-]?OUT|TIMED[ _]OUT|EXPIRED)\b/;
+const FAILED = /^(?:\d+\s+)?(FAIL(ED|URE)?|ERROR|TRANSACTION[ _]FAILED)\b/;
+
+export function readPayarcConnectReply(input: unknown, attempt: PayarcConnectAttempt): PayarcConnectReply | null {
+  const result = outcomeSchema.safeParse(flattenReply(input));
+  if (!result.success) return null;
+  const { traceId: replyTrace, transactionId, status, chargeId, amount, card, error } = result.data;
+  if (!sameRef(transactionId, attempt.metadata.payarc_connect_ref) ||
+      (attempt.terminal_checkout_id && replyTrace !== attempt.terminal_checkout_id.toLowerCase())) return null;
+  // Keep the trace exactly as it was first saved, whatever letter case Payarc uses now.
+  const traceId = attempt.terminal_checkout_id ?? replyTrace;
+
+  const outcome = status.trim().toUpperCase().replace(/\s+/g, " ");
+  const approvedCents = amount?.approved ?? 0;
+  const wrongCurrency = Boolean(amount?.currency && amount.currency !== "USD");
+  if (APPROVED.test(outcome) && !/PARTIAL/.test(outcome)) {
+    if (!amount || wrongCurrency) return { kind: "unclear", traceId, providerStatus: outcome, check: "CHECK_APPROVED_NO_AMOUNT" };
+    if (amount.approved !== attempt.amount_cents) return { kind: "unclear", traceId, providerStatus: outcome, check: "CHECK_APPROVED_AMOUNT_DIFFERS" };
+    // The amount charged is what was asked for. A different tip/tax split or a
+    // missing charge id is noted, never a reason to leave the order unpaid.
+    const split = (amount.tip ?? 0) !== attempt.metadata.payarc_connect_tip_cents || (amount.tax ?? 0) !== attempt.metadata.payarc_connect_tax_cents;
+    return { kind: "final", status: "captured", traceId, providerStatus: outcome, chargeId: chargeId ?? `trace:${traceId}`, card,
+      ...(chargeId ? split ? { flag: "SPLIT_DIFFERS" } : {} : { flag: "NO_CHARGE_ID" }) };
   }
-  if ((amount?.approved ?? 0) > 0) return null;
-  if (["DECLINE", "DECLINED"].includes(outcome)) return { status: "failed", traceId, providerStatus: outcome };
-  if (/^100003 DECLINE(?:\s*\/\s*.+)?$/.test(outcome) && error?.code === "TRANSACTION_FAILED" &&
-      amount?.approved === 0 && amount.total === 0) {
-    return { status: "failed", traceId, providerStatus: outcome, failureReason: "Payarc declined the reader payment. No amount was approved." };
+  // Anything with money approved that isn't a clean approval needs a person.
+  if (approvedCents > 0) return { kind: "unclear", traceId, providerStatus: outcome, check: "CHECK_PARTIAL_APPROVAL" };
+  if (WORKING.test(outcome)) return { kind: "working", traceId, providerStatus: outcome };
+  const confirmedZero = Boolean(amount && amount.approved === 0 && !wrongCurrency);
+  if (DECLINED.test(outcome) || /^\d+ DECLINE/.test(outcome)) {
+    return confirmedZero || !amount
+      ? { kind: "final", status: "failed", traceId, providerStatus: outcome, failureReason: "Payarc declined the reader payment. No amount was approved." }
+      : { kind: "unclear", traceId, providerStatus: outcome };
   }
-  if (["CANCELLED", "CANCELED"].includes(outcome)) return { status: "voided", traceId, providerStatus: outcome };
-  if (amount?.approved === 0 && ["ABORTED", "100002 ABORTED"].includes(outcome)) {
-    return { status: "voided", traceId, providerStatus: outcome };
+  if (CANCELLED.test(outcome) && (confirmedZero || (!amount && !chargeId))) {
+    return { kind: "final", status: "voided", traceId, providerStatus: outcome };
   }
-  if (outcome === "100001 TIMEOUT" && error?.code === "TRANSACTION_FAILED" &&
-      amount?.approved === 0 && amount.total === 0) {
-    return { status: "failed", traceId, providerStatus: outcome, failureReason: "The reader timed out before approving a card." };
+  if (TIMED_OUT.test(outcome) && confirmedZero && error?.code === "TRANSACTION_FAILED") {
+    return { kind: "final", status: "failed", traceId, providerStatus: outcome, failureReason: "The reader timed out before a card was used." };
   }
-  // An unconfirmed timeout or duplicate can still conceal an approval.
-  return null;
+  if (FAILED.test(outcome) && confirmedZero) {
+    return { kind: "final", status: "failed", traceId, providerStatus: outcome, failureReason: "Payarc reported the reader payment failed. No amount was approved." };
+  }
+  // A timeout without a confirmed zero, a duplicate, or a status Payarc never
+  // used before: the reader is freed later, the attempt stays under watch.
+  return { kind: "unclear", traceId, providerStatus: outcome, ...(/DUP/.test(outcome) ? { check: "CHECK_DUPLICATE" } : {}) };
+}
+
+/** Final answers only (approved / declined / cancelled), for callers that record outcomes. */
+export function payarcConnectOutcome(input: unknown, attempt: PayarcConnectAttempt) {
+  const reply = readPayarcConnectReply(input, attempt);
+  if (reply?.kind !== "final") return null;
+  const { kind: _kind, ...final } = reply;
+  void _kind;
+  return final;
+}
+
+/** A copy of Payarc's reply that is safe and small enough to keep in the order history. */
+export function payarcReplyForRecord(input: unknown, depth = 0): unknown {
+  if (input === null || typeof input === "boolean" || typeof input === "number") return input;
+  if (typeof input === "string") return input.slice(0, 200);
+  if (depth > 4 || typeof input !== "object") return undefined;
+  if (Array.isArray(input)) return input.slice(0, 10).map((item) => payarcReplyForRecord(item, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(input).slice(0, 40)) {
+    if (/pan|card.?number|track|cvv|cvc|emv|token|secret|password|signature/i.test(key)) continue;
+    out[key] = payarcReplyForRecord(value, depth + 1);
+  }
+  return out;
 }
 
 let loginCache: { config: PayarcConnectConfig; token: string; expiresAt: number } | undefined;

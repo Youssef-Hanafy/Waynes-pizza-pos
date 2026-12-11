@@ -1,24 +1,40 @@
 import "server-only";
 
 import { resolvePaymentProvider } from "./config";
-import { payarcConnectAttemptSchema, payarcConnectConfig } from "./payarc-connect";
-import { reconcilePayarcConnectAttempt } from "./payarc-connect-operation";
+import { payarcConnectAccessToken, payarcConnectAttemptSchema, payarcConnectConfig, readPayarcConnectReply, readPayarcConnectSale } from "./payarc-connect";
+import { applyPayarcConnectOutcome, reconcilePayarcConnectAttempt, recordPayarcReply, releaseReaderAttempt } from "./payarc-connect-operation";
 import { reconcilePayarcKeyedAttempt } from "./payarc-operation";
 import { reconcilePayarcRefunds } from "./payarc-refund";
 import type { createServiceSupabaseClient } from "@/lib/supabase/server";
 
 type Service = ReturnType<typeof createServiceSupabaseClient>;
 
+const RELEASED = ["RELEASED_UNCONFIRMED", "UNCONFIRMED_RELEASED"];
+/** A reader sale older than this with no final answer is freed by the worker. */
+const READER_WAIT_MS = 60_000;
+
 export async function recoverPosPayarcPayment(service: Service, paymentId: string, cancel = false) {
   const { data, error } = await service.from("payments")
-    .select("id,status,provider,workspace_id,location_id,amount_cents,terminal_checkout_id,provider_payment_id,metadata")
+    .select("id,status,provider,provider_status,failure_reason,created_at,captured_at,workspace_id,location_id,amount_cents,terminal_checkout_id,provider_payment_id,metadata")
     .eq("id", paymentId).eq("provider", "payarc").maybeSingle();
   if (error || !data) throw new Error("Payment recovery record unavailable.");
+  if (data.metadata?.entry === "payarc_connect" && data.status !== "pending" && !data.captured_at && RELEASED.includes(data.provider_status ?? "")) {
+    return recheckReleasedReaderAttempt(service, data);
+  }
   if (data.status !== "pending") return data.status as string;
   if (data.metadata?.entry === "payarc_connect") {
     const config = payarcConnectConfig();
     if (!config || config.locationId !== data.location_id) throw new Error("Reader recovery configuration unavailable.");
-    return reconcilePayarcConnectAttempt(service, config, payarcConnectAttemptSchema.parse(data), cancel);
+    const attempt = payarcConnectAttemptSchema.parse(data);
+    const state = await reconcilePayarcConnectAttempt(service, config, attempt, cancel);
+    if (state !== "pending") return state;
+    // Never freeze: an attempt past the reader's wait with no final answer is
+    // freed, unless it is still the live sale on the reader.
+    const sentAt = Date.parse(attempt.metadata.payarc_connect_dispatched_at ?? data.created_at);
+    if (Date.now() - sentAt < READER_WAIT_MS) return state;
+    const { data: lease } = await service.from("pos_reader_dispatch").select("expires_at").eq("payment_id", attempt.id).maybeSingle();
+    if (lease && Date.parse(lease.expires_at) > Date.now()) return state;
+    return (await releaseReaderAttempt(service, config, attempt, "RELEASED_BY_WORKER", { cancel: true })).state;
   }
   if (data.metadata?.entry !== "pos_keyed_card") throw new Error("Payment does not belong to POS recovery.");
   const resolved = await resolvePaymentProvider("online", { workspaceId: data.workspace_id, locationId: data.location_id });
@@ -32,6 +48,27 @@ export async function recoverPosPayarcPayment(service: Service, paymentId: strin
     amount_cents: data.amount_cents, reference: data.metadata.payarc_reference ?? "",
   });
   return result.status;
+}
+
+/**
+ * A freed reader attempt is checked again for 2 days. Payarc approving it
+ * later records the charge (the order shows paid, or a double charge is
+ * flagged); Payarc confirming no charge closes the review.
+ */
+async function recheckReleasedReaderAttempt(service: Service, data: Record<string, unknown> & { id: string; location_id: string; terminal_checkout_id: string | null }) {
+  const config = payarcConnectConfig();
+  if (!config || config.locationId !== data.location_id) throw new Error("Reader recovery configuration unavailable.");
+  const attempt = payarcConnectAttemptSchema.parse(data);
+  if (!attempt.terminal_checkout_id) return "pending";
+  const said = await readPayarcConnectSale(config, await payarcConnectAccessToken(config), attempt.terminal_checkout_id);
+  const reply = readPayarcConnectReply(said, attempt);
+  if (reply?.kind === "final" && reply.status === "captured") return applyPayarcConnectOutcome(service, attempt, said);
+  if (reply?.kind === "final") {
+    await service.rpc("wayne_close_released_reader_attempt", { target_payment_id: attempt.id, final_status: reply.providerStatus });
+    return reply.status;
+  }
+  if (said) await recordPayarcReply(service, attempt.id, said, reply?.providerStatus ?? "NOT_THIS_SALE");
+  return "pending";
 }
 
 /** Refund only when the confirmed remaining tenders cover the entire order. */
