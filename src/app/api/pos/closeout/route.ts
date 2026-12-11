@@ -1,5 +1,6 @@
 import { getCurrentAccess } from "@/lib/auth/access";
 import { hasPermission } from "@/lib/auth/permissions";
+import { cardSettlementSchema, closedAnywayNote, unfinishedMessage, type CardSettlement } from "@/lib/closeout/card-settlement";
 import { dayCloseoutSchema, saveCloseoutSchema } from "@/lib/closeout/schemas";
 import { logger } from "@/lib/logging/logger";
 import { readPaymentConnection } from "@/lib/payments/config";
@@ -11,6 +12,26 @@ import { createServiceSupabaseClient, createServerSupabaseClient } from "@/lib/s
  * counts the cash, closes the open drawer and keeps the close out on file.
  */
 export const dynamic = "force-dynamic";
+
+type ServerClient = Awaited<ReturnType<typeof createServerSupabaseClient>>;
+
+/**
+ * The day's Payarc cards as Payarc settles them, and the delivery cards whose
+ * tip is not on the card yet (owner, 2026-12-11: one close out does it all).
+ * null when the database is from before 20270105080000 — the close out then
+ * works exactly as before.
+ */
+async function readCardSettlement(supabase: ServerClient, day: string): Promise<CardSettlement | null | "error"> {
+  const { data, error } = await supabase.rpc("wayne_day_card_settlement", { target_day: day });
+  if (error) {
+    if (error.code === "PGRST202" || error.code === "42883") return null;
+    logger.warn("pos.card_settlement_failed", { code: error.code });
+    return "error";
+  }
+  const parsed = cardSettlementSchema.safeParse(data);
+  if (!parsed.success) { logger.warn("pos.card_settlement_unreadable", {}); return "error"; }
+  return parsed.data;
+}
 
 function allowed(access: Awaited<ReturnType<typeof getCurrentAccess>>) {
   return hasPermission(access, "pos.access") && (hasPermission(access, "cash.manage") || hasPermission(access, "reports.view"));
@@ -44,7 +65,9 @@ export async function GET(request: Request) {
     if (control.error || batches.error) return Response.json({ error: "The bank payout status could not be loaded. Try again." }, { status: 503 });
     bankPayout = { enabled: control.data?.enabled ?? false, start_business_date: control.data?.start_business_date ?? null, batches: batches.data ?? [] };
   }
-  const parsed = dayCloseoutSchema.safeParse({ ...(data as object), bank_payout: bankPayout, owner_tips_paid_out_cents: typeof paidOut?.data === "number" ? paidOut.data : 0 });
+  const settlement = reportDay ? await readCardSettlement(supabase, reportDay) : null;
+  const parsed = dayCloseoutSchema.safeParse({ ...(data as object), bank_payout: bankPayout, owner_tips_paid_out_cents: typeof paidOut?.data === "number" ? paidOut.data : 0,
+    card_settlement: settlement === "error" ? undefined : settlement ?? undefined });
   if (!parsed.success) return Response.json({ error: "The close out could not be read." }, { status: 500 });
   return Response.json(parsed.data, { headers: { "Cache-Control": "no-store" } });
 }
@@ -55,8 +78,22 @@ export async function POST(request: Request) {
   if (request.headers.get("origin") !== new URL(request.url).origin) return Response.json({ error: "Invalid request origin." }, { status: 403 });
   const parsed = saveCloseoutSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: parsed.error.issues[0]?.message ?? "Check the count." }, { status: 400 });
+  const { finish_anyway: finishAnyway, ...payload } = parsed.data;
   const supabase = await createServerSupabaseClient();
-  const { data, error } = await supabase.rpc("wayne_save_day_closeout", { payload: parsed.data });
+  // Every delivery tip goes on its card before the store closes out, so the whole
+  // day settles together at Payarc's cut-off (owner, 2026-12-11). A manager can
+  // still close out anyway (a stuck card must never freeze the night); the
+  // close out then keeps on file which tips were not on their cards.
+  const settlement = await readCardSettlement(supabase, payload.business_date);
+  const unfinished = settlement && settlement !== "error" ? settlement.unfinished : [];
+  if (unfinished.length && !finishAnyway) {
+    return Response.json({ error: unfinishedMessage(unfinished), code: "delivery_tips_unfinished", unfinished }, { status: 409, headers: { "Cache-Control": "no-store" } });
+  }
+  if (unfinished.length) {
+    payload.note = [payload.note, closedAnywayNote(unfinished)].filter(Boolean).join(" ").slice(0, 1000);
+    logger.warn("pos.closeout_delivery_tips_unfinished", { count: unfinished.length, day: payload.business_date });
+  }
+  const { data, error } = await supabase.rpc("wayne_save_day_closeout", { payload });
   if (error) {
     logger.warn("pos.closeout_save_failed", { code: error.code });
     // The database's own words are written for the cashier (e.g. "explain the difference").

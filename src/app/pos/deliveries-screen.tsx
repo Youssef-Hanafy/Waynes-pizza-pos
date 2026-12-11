@@ -10,7 +10,7 @@ import {
   type PosCashoutResult, type PosDeliveryBoard, type PosDeliveryOrder,
 } from "@/lib/delivery/pos-board";
 import { formatCents } from "@/lib/menu/schemas";
-import { deliveryDayReportSchema, driverTipsLayout, type DeliveryDayDriver } from "@/lib/delivery/day-report";
+import { printDriverTipsSlip } from "@/lib/delivery/print-driver-tips";
 import { getHardwareRuntime } from "@/stores/hardware-store";
 import { PinPad } from "@/components/ui/pin-pad";
 import { ClockButton } from "./clock-button";
@@ -103,22 +103,9 @@ function DeliveryBoard({ timeZone, storeName }: { timeZone: string; storeName: s
    * cash-out; "Print tips slip" prints it again.
    */
   async function printDriverTips(driverId: string, driverName: string, cashout: PosCashoutResult | null) {
-    const runtime = getHardwareRuntime();
-    if (!runtime) { setPrintNote("Printing is still starting up — tap Print tips slip in a moment."); return; }
+    if (!getHardwareRuntime()) { setPrintNote("Printing is still starting up — tap Print tips slip in a moment."); return; }
     setPrintNote("Printing the tips slip…");
-    let day = new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date());
-    let today: DeliveryDayDriver | null = null;
-    try {
-      const response = await fetch("/api/pos/delivery/day-report", { cache: "no-store", signal: AbortSignal.timeout(15_000) });
-      const parsed = deliveryDayReportSchema.safeParse(response.ok ? await response.json() : null);
-      if (parsed.success) { day = parsed.data.day; today = parsed.data.drivers.find((driver) => driver.driver_id === driverId) ?? null; }
-    } catch { /* the slip still prints this cash-out without the day's total */ }
-    try {
-      const result = await runtime.receiptPrinter.printLayout(driverTipsLayout({ storeName, day, driverName, cashout, today, timeZone }));
-      setPrintNote(result.ok ? `Tips slip for ${driverName} sent to the receipt printer.${today ? "" : " (Today's total couldn't be loaded — reprint in a moment.)"}` : result.reason);
-    } catch (cause) {
-      setPrintNote(cause instanceof Error ? cause.message : "The tips slip could not be printed.");
-    }
+    setPrintNote(await printDriverTipsSlip({ storeName, timeZone, driverId, driverName, cashout }));
   }
 
   const load = useCallback(async () => {

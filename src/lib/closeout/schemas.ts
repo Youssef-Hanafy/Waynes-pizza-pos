@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { readableSlipLines, type PrintLayout, type PrintLine } from "@/lib/printing/document";
+import { cardSettlementSchema } from "./card-settlement";
 
 /** The day's close out (database: wayne_day_closeout). Counts arrive as numbers or numeric strings. */
 const n = z.coerce.number().int().catch(0);
@@ -52,6 +53,8 @@ export const dayCloseoutSchema = z.object({
       refund_cents: z.coerce.number().nullable(), fee_cents: z.coerce.number().nullable(), net_cents: z.coerce.number().nullable(),
       arrival_date: z.string().nullable(), message: z.string(), stripe_payout_id: z.string().nullable() })),
   }).optional(),
+  /** Payarc cards of the day and delivery tips not on their cards yet (owner, 2026-12-11). */
+  card_settlement: cardSettlementSchema.optional().catch(undefined),
   saved: z.object({
     business_date: z.string(), counted_cash_cents: n, expected_cash_cents: n, variance_cents: n, note: z.string(),
     closed_at: z.string(), closed_by_name: z.string().nullable().optional(), denominations: z.record(z.string(), n).catch({}),
@@ -65,6 +68,8 @@ export const saveCloseoutSchema = z.object({
   denominations: z.record(z.string().max(10), z.number().int().min(0).max(100_000)).default({}),
   note: z.string().trim().max(1000).default(""),
   close_drawer: z.boolean().default(true),
+  /** Close out even though delivery tips are not on their cards yet (kept in the note). */
+  finish_anyway: z.boolean().default(false),
 });
 
 /** Bills and coins in a US drawer, with their value in cents. */

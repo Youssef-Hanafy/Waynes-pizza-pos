@@ -2,6 +2,8 @@
 
 import { useCallback, useState, type ReactNode } from "react";
 import { cardBatchConfirmation, cardBatchReference, cardDayBatchResultSchema, type CardDayBatchResult } from "@/lib/closeout/card-batch";
+import { cardSettlementLabels, cutoffLabel, unfinishedDeliveryCardSchema, type UnfinishedDeliveryCard } from "@/lib/closeout/card-settlement";
+import { CloseoutDeliveriesPanel, useCloseoutDeliveries } from "./closeout-deliveries";
 import { ticketNumber } from "@/lib/orders/ticket-number";
 import { useVisiblePolling } from "@/components/ops/use-visible-polling";
 import { Button } from "@/components/ui/button";
@@ -26,7 +28,10 @@ function shiftDay(day: string, by: number) {
  *                (owner, 2026-10-19: no bill-by-bill counting)
  *
  * "Close out the day" closes the open drawer with the count and keeps the
- * close out on file.  Any day can be printed on the receipt printer as a
+ * close out on file.  One close out does it all (owner, 2026-12-11): it
+ * first finishes every open delivery — sends it out with the driver, puts the
+ * slip tips on the Payarc cards and cashes the drivers out — so the whole
+ * day's cards settle together in Payarc's one nightly deposit.  Any day can be printed on the receipt printer as a
  * store close out slip and a delivery close out slip (per driver).
  */
 export function CloseoutScreen({ storeName, onOpenTips, tipPayoutName = "the owner" }: { storeName: string; onOpenTips?: () => void; /** Admin → Tips: who the card tips are paid out to. */ tipPayoutName?: string }) {
@@ -41,6 +46,9 @@ export function CloseoutScreen({ storeName, onOpenTips, tipPayoutName = "the own
   const [batchConfirmation, setBatchConfirmation] = useState<CardDayBatchResult | null>(null);
   const [batchError, setBatchError] = useState("");
   const [notice, setNotice] = useState("");
+  /** Delivery cards the server says still need their tip (409 from Close out). */
+  const [unfinished, setUnfinished] = useState<UnfinishedDeliveryCard[]>([]);
+  const deliveries = useCloseoutDeliveries({ storeName, timeZone: report?.timezone ?? "America/New_York", enabled: Boolean(report && today && report.day === today) });
 
   const load = useCallback(async (target: string | null) => {
     try {
@@ -65,25 +73,53 @@ export function CloseoutScreen({ storeName, onOpenTips, tipPayoutName = "the own
   const typed = typedTotal.trim() ? Math.round(Number(typedTotal.replace(/[$,\s]/g, "")) * 100) : null;
   const counted = typed !== null && Number.isFinite(typed) && typed >= 0 ? typed : null;
   const isToday = Boolean(report && report.day === today);
-  const expected = report ? expectedCash(report, isToday) : 0;
+  // Close out cashes the open deliveries out first, so their cash is counted with the drawer (owner, 2026-12-11).
+  const driversHandIn = isToday ? deliveries.pendingHandIn : 0;
+  const expected = report ? expectedCash(report, isToday) + driversHandIn : 0;
   const variance = counted === null ? null : counted - expected;
   const needsNote = variance !== null && Math.abs(variance) >= 500 && note.trim().length < 3;
 
-  async function closeOut() {
+  async function closeOut(finishAnyway = false) {
     if (!report || counted === null || saving) return;
-    if (needsNote) { setNotice("The cash is out by $5 or more — write what happened in the note first."); return; }
+    // Closing out anyway cashes nobody out, so the drivers' cash isn't expected in the drawer.
+    const outBy = finishAnyway ? counted - expectedCash(report, isToday) : variance ?? 0;
+    if (Math.abs(outBy) >= 500 && note.trim().length < 3) { setNotice("The cash is out by $5 or more — write what happened in the note first."); return; }
     setSaving(true); setNotice("");
     try {
+      // One close out does it all (owner, 2026-12-11): the open deliveries first.
+      let printed = "";
+      if (!finishAnyway && report.day === today && deliveries.rows.length) {
+        const done = await deliveries.finish((text) => setNotice(text));
+        if (!done.ok) {
+          // Never stuck (owner, 2026-12-09 rule): what is still open can be closed out anyway.
+          const fresh = await load(report.day);
+          setUnfinished(fresh?.card_settlement?.unfinished ?? []);
+          throw new Error(`${done.message} Nothing was closed out yet — fix it and press Close out the day again.`);
+        }
+        printed = done.message;
+        setNotice("Deliveries cashed out. Closing out the store…");
+      }
       const response = await fetch("/api/pos/closeout", {
         method: "POST", headers: { "Content-Type": "application/json" }, cache: "no-store",
-        body: JSON.stringify({ business_date: report.day, counted_cash_cents: counted, denominations: {}, note: note.trim(), close_drawer: report.day === today }),
+        body: JSON.stringify({ business_date: report.day, counted_cash_cents: counted, denominations: {}, note: note.trim(), close_drawer: report.day === today, finish_anyway: finishAnyway }),
       });
       const body: unknown = await response.json().catch(() => null);
+      if (response.status === 409 && body && typeof body === "object" && "unfinished" in body) {
+        const left = unfinishedDeliveryCardSchema.array().safeParse((body as { unfinished: unknown }).unfinished);
+        setUnfinished(left.success ? left.data : []);
+      }
       if (!response.ok) throw new Error(body && typeof body === "object" && "error" in body ? String(body.error) : "The close out could not be saved.");
-      setNotice("✓ Day closed out and saved.");
-      await load(report.day);
+      setUnfinished([]);
+      const fresh = await load(report.day);
+      const cards = fresh?.card_settlement;
+      setNotice([
+        "✓ Day closed out and saved.",
+        cards?.provider === "payarc" && cards.total_count ? `All ${cards.total_count} card payments (${formatCents(cards.total_cents)}, delivery tips included) go to Payarc's ${cutoffLabel(cards.cutoff_local)} settlement together.` : "",
+        printed,
+      ].filter(Boolean).join(" "));
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : "The close out could not be saved.");
+      await deliveries.reload();
     } finally {
       setSaving(false);
     }
@@ -181,6 +217,17 @@ export function CloseoutScreen({ storeName, onOpenTips, tipPayoutName = "the own
         </div>)}
         {report.bank_payout.enabled && !report.bank_payout.batches.length ? <p className="mt-2 text-sm">No credit card batch queued for this date yet. Each payment is included only once, even if you press the button again.</p> : null}
       </Card> : null}
+      {isToday ? <CloseoutDeliveriesPanel busy={saving} deliveries={deliveries} /> : null}
+      {unfinished.length ? <div className="rounded-xl border-2 border-wayne-alert bg-wayne-alert-soft p-3" role="alert">
+        <p className="font-black text-wayne-alert">⚠ {unfinished.length} delivery tip{unfinished.length === 1 ? " is" : "s are"} not on the card yet: {unfinished.map((card) => `#${ticketNumber(card)}${card.driver_name ? ` (${card.driver_name})` : ""}`).join(", ")}</p>
+        <p className="mt-1 text-sm font-bold">{report.card_settlement?.past_cutoff ? `Payarc's ${cutoffLabel(report.card_settlement.cutoff_local)} settlement has already run, so these tips can't go on the cards any more. ` : "Finish them in Deliveries, or "}close out anyway — the close out keeps a note of which tips were not on their cards, and any delivery not cashed out stays in Deliveries.</p>
+        <Button className="mt-2" disabled={saving || counted === null} onClick={() => void closeOut(true)} size="sm" variant="secondary">Close out anyway</Button>
+      </div> : null}
+      {report.card_settlement?.provider === "payarc" && report.card_settlement.total_count ? <Card title={`Card settlement · Payarc ${cutoffLabel(report.card_settlement.cutoff_local)}`}>
+        {report.card_settlement.groups.map((group) => <Row key={group.kind} label={`${cardSettlementLabels[group.kind]} (${group.count})${group.tip_cents ? ` · tips ${formatCents(group.tip_cents)}` : ""}`} value={formatCents(group.cents)} />)}
+        <Row big label={`All cards (${report.card_settlement.total_count})`} value={formatCents(report.card_settlement.total_cents)} />
+        <p className="mt-2 text-xs text-wayne-muted">Payarc settles all of these together at {cutoffLabel(report.card_settlement.cutoff_local)} and pays them as one deposit. In Payarc the card reader is its own batch number and keyed / online cards another — that’s normal, it’s still one deposit.{report.card_settlement.unfinished.length ? ` ${report.card_settlement.unfinished.length} delivery tip${report.card_settlement.unfinished.length === 1 ? " is" : "s are"} not on the card yet.` : " Every delivery tip is on its card."}</p>
+      </Card> : null}
       {/* Tips are not store income (owner, 2026-10-13): what to pay out, in one line. */}
       <div className="grid gap-3 rounded-3xl border-2 border-wayne-green bg-white p-4 shadow-sm sm:grid-cols-[1fr_auto] sm:items-center">
         <div>
@@ -271,6 +318,7 @@ export function CloseoutScreen({ storeName, onOpenTips, tipPayoutName = "the own
           <div className="grid content-start gap-2 rounded-2xl bg-wayne-cream p-4">
             <Row big label="Expected in the drawer" value={formatCents(expected)} />
             {(isToday ? report.drawer.open_shifts : []).map((shift) => <p className="text-xs text-wayne-muted" key={shift.id}>{shift.register_label}: float {formatCents(shift.opening_cash_cents)} + cash {formatCents(shift.cash_sales_cents)}{shift.driver_cash_cents ? ` + drivers ${formatCents(shift.driver_cash_cents)}` : ""}{shift.paid_in_cents ? ` + paid in ${formatCents(shift.paid_in_cents)}` : ""}{shift.paid_out_cents ? ` − paid out ${formatCents(shift.paid_out_cents)}` : ""}{shift.drop_cents ? ` − drops ${formatCents(shift.drop_cents)}` : ""}{shift.cash_refunds_cents ? ` − refunds ${formatCents(shift.cash_refunds_cents)}` : ""}</p>)}
+            {driversHandIn ? <p className="text-sm font-bold">{driversHandIn > 0 ? `+ ${formatCents(driversHandIn)} the drivers hand in at this close out` : `− ${formatCents(-driversHandIn)} card tips paid to the drivers at this close out`}</p> : null}
             {/* Owner tips come out of the drawer at close out (owner, 2026-10-20). */}
             {ownerTipsToPayOut(report) ? <p className="text-sm font-bold">{ownerTipsToPayOut(report) > 0 ? `− ${formatCents(ownerTipsToPayOut(report))} tips paid to ${tipPayoutName} from the drawer` : `+ ${formatCents(-ownerTipsToPayOut(report))} tips back in the drawer`}</p> : report.owner_tips_paid_out_cents ? <p className="text-xs text-wayne-muted">{formatCents(report.owner_tips_paid_out_cents)} tips already paid to {tipPayoutName} from the drawer</p> : null}
             {!isToday || !report.drawer.open_shifts.length ? <p className="text-xs text-wayne-muted">{report.drawer.closed_today.length ? "No drawer open — compared with the drawers closed today." : "No drawer was opened — compared with the day's cash takings."}</p> : null}
@@ -280,6 +328,7 @@ export function CloseoutScreen({ storeName, onOpenTips, tipPayoutName = "the own
               <textarea className="rounded-lg border border-wayne-border p-2 font-normal" maxLength={1000} onChange={(event) => setNote(event.target.value)} rows={2} value={note} />
             </label>
             <Button className="min-h-14 text-lg" disabled={counted === null || saving} onClick={() => void closeOut()}>{saving ? "Closing…" : report.saved ? "Close out again" : "Close out the day"}</Button>
+            {isToday && deliveries.rows.length ? <p className="text-xs font-bold">This first cashes out {deliveries.rows.length} open deliver{deliveries.rows.length === 1 ? "y" : "ies"} with the tips typed above.</p> : null}
             {report.day === today && report.drawer.open_shifts.length ? <p className="text-xs text-wayne-muted">This also closes the open drawer with this count.</p> : null}
           </div>
         </div>
