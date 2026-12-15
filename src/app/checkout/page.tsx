@@ -4,7 +4,7 @@ import { SiteIcon } from "@/components/site/site-icon";
 import type { Metadata } from "next";
 import { SiteFooter } from "@/components/site/site-footer";
 import { SiteHeader } from "@/components/site/site-header";
-import { storefrontSettings } from "@/lib/content/queries";
+import { requireStorefront } from "@/lib/content/queries";
 import { brandNames } from "@/lib/content/schemas";
 import { isStoreOpenNow } from "@/lib/content/store-status";
 import { getPublicMenuResult } from "@/lib/menu/queries";
@@ -25,8 +25,8 @@ export default async function CheckoutPage({
   const { fulfillment } = await searchParams;
   if (fulfillment !== "pickup" && fulfillment !== "delivery") redirect("/menu#cart");
 
-  const [settings, menu, paymentConfig] = await Promise.all([
-    storefrontSettings("online_ordering"),
+  const [{ settings, workspace }, menu, paymentConfig] = await Promise.all([
+    requireStorefront("online_ordering"),
     getPublicMenuResult(),
     getCheckoutPaymentConfig(),
   ]);
@@ -65,6 +65,7 @@ export default async function CheckoutPage({
           <p className="mt-3">Your cart is saved on this device. Try again or call {settings.public_phone || settings.store_name} to order.</p>
           <a className="mt-4 inline-block font-bold underline" href={`/checkout?fulfillment=${fulfillment}`}>Try checkout again</a>
         </section> : <CheckoutClient
+          customTipsEnabled={workspace?.workspace_slug === "waynes-pizza"}
           fulfillment={fulfillment}
           menu={menu}
           paymentConfig={paymentConfig}

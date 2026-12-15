@@ -8,6 +8,51 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
+test("Wayne’s rewards waits 15 seconds, honors dismissal, and still opens on request", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-12-14T23:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-12-14T23:00:01Z"));
+  await page.goto("/rewards");
+  const dialog = page.getByRole("dialog");
+  await expect(page.getByRole("button", { name: "Join rewards" })).toBeVisible();
+  await page.clock.runFor(14_999);
+  await expect(dialog).not.toBeVisible();
+  await page.clock.runFor(1);
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Join rewards" })).toBeVisible();
+  await page.clock.runFor(15_000);
+  await expect(dialog).not.toBeVisible();
+  await page.getByRole("button", { name: "Join rewards" }).click();
+  await expect(dialog).toBeVisible();
+});
+
+test("checkout shows and submits exact custom tip cents alongside the preset choices", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("wayne-cart-v2", JSON.stringify([{
+    line_id: "tip-line", menu_item_id: "7d000000-0000-4000-8000-000000000002", variant_id: null,
+    quantity: 1, special_instructions: "", modifiers: [{ choice_id: "7d000000-0000-4000-8000-000000000004", quantity: 1 }],
+  }])));
+  await page.route("**/api/orders", (route) => route.fulfill({ status: 400, json: { error: "Fixture recorded" } }));
+  await page.goto("/online-tip");
+  await page.getByLabel("First name").fill("Pat");
+  await page.getByLabel("Last name").fill("Customer");
+  await page.getByRole("textbox", { name: "Phone", exact: true }).fill("5085550144");
+  const custom = page.getByLabel("Custom tip ($)");
+  const place = page.getByRole("button", { name: "Place test order" });
+  await custom.fill("4.251");
+  await expect(place).toBeDisabled();
+  await page.getByRole("button", { name: "20%", exact: true }).click();
+  await expect(custom).toHaveValue("");
+  await expect(page.getByText("$2.00", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "None", exact: true }).click();
+  await custom.fill("4.25");
+  await expect(page.getByText("$4.25", { exact: true })).toBeVisible();
+  await expect(page.getByText("$14.95", { exact: true })).toBeVisible();
+  const order = page.waitForRequest("**/api/orders");
+  await place.click();
+  expect((await order).postDataJSON()).toMatchObject({ tip_cents: 425 });
+});
+
 test("modifier name taps add paid extras without a second Extras section or auto-closing", async ({ page }) => {
   await page.goto("/modifiers");
   await page.getByRole("button", { name: "Pepperoni", exact: true }).click();

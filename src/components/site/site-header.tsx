@@ -13,7 +13,9 @@ import { SocialLinks } from "./social-links";
 
 export async function SiteHeader({ settings }: { settings: StoreSettings }) {
   // Rewards is a text program: offered only where this business has SMS on.
-  const rewardsEnabled = (await getStorefront()).services.includes("sms");
+  const { services, workspace } = await getStorefront();
+  const rewardsEnabled = services.includes("sms");
+  const rewardsDelayMs = workspace?.workspace_slug === "waynes-pizza" ? 15_000 : undefined;
   const logoUrl = getPublicAssetUrl(settings.logo_path);
   const open = isStoreOpenNow(settings);
   return (
@@ -30,7 +32,7 @@ export async function SiteHeader({ settings }: { settings: StoreSettings }) {
           {rewardsEnabled ? <RewardsButton>Join {brandNames(settings).rewardsName} →</RewardsButton> : null}
         </div>
       </div>
-      {rewardsEnabled ? <RewardsExperience /> : null}
+      {rewardsEnabled ? <RewardsExperience delayMs={rewardsDelayMs} /> : null}
       <header className="site-header">
         <div className="site-container header-inner">
           <Link

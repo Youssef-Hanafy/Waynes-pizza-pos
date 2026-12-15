@@ -18,7 +18,10 @@ type MenuItem = PublicMenu[number]["items"][number];
  * to the order API, so configured per-portion prices are charged correctly.
  */
 export function PosItemDialog({ initialLine, item, onAdd, onClose }: { initialLine: CartLine | null; item: MenuItem; onAdd: (line: CartLine) => void; onClose: () => void }) {
-  const [variantId, setVariantId] = useState<string | null>(initialLine?.variant_id ?? item.variants[0]?.id ?? null);
+  const [variantId, setVariantId] = useState<string | null>(
+    initialLine?.variant_id ?? (item.variants.length === 1 ? item.variants[0].id : null),
+  );
+  const needsSize = item.variants.length > 1 && !item.variants.some((variant) => variant.id === variantId);
   const [selectedChoices, setSelectedChoices] = useState<Record<string, number>>(() => initialLine
     ? Object.fromEntries(initialLine.modifiers.map((modifier) => [modifier.choice_id, modifier.quantity]))
     : includedSelection(item, variantId));
@@ -95,7 +98,10 @@ export function PosItemDialog({ initialLine, item, onAdd, onClose }: { initialLi
     setChoiceCount(group, choiceId, 1, nextSides);
   }
 
-  function add() { addWith(selectedChoices, variantId, sides); }
+  function add() {
+    if (needsSize) return;
+    addWith(selectedChoices, variantId, sides);
+  }
 
   function addWith(choices: Record<string, number>, chosenVariantId: string | null, chosenSides: Record<string, ToppingPlacement>) {
     const chosenName = item.variants.find((variant) => variant.id === chosenVariantId)?.name ?? null;
@@ -123,6 +129,7 @@ export function PosItemDialog({ initialLine, item, onAdd, onClose }: { initialLi
   function chooseSize(nextVariantId: string) {
     if (!initialLine) setSelectedChoices((current) => resizeIncludedSelection(item, current, variantId, nextVariantId));
     setVariantId(nextVariantId);
+    setError("");
   }
 
   return <div aria-modal="true" className="fixed inset-0 z-50 bg-black/60 p-3 sm:grid sm:place-items-center" role="dialog">
@@ -142,7 +149,7 @@ export function PosItemDialog({ initialLine, item, onAdd, onClose }: { initialLi
         <ComesWithPanel included={included} variantName={variantName} onToggle={(group, choiceId) => setChoiceCount(group, choiceId, (selectedChoices[choiceId] ?? 0) + 1)} selectedChoices={selectedChoices} />
         {halvesChoiceIds.size ? <PizzaHalves groups={item.modifier_groups.filter((group) => group.allow_halves)} selectedChoices={selectedChoices} sides={sides} /> : null}
         <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold text-wayne-muted"><span className="inline-flex items-center gap-1"><span className="h-3 w-3 rounded-sm bg-wayne-ok" /> on the item</span><span className="inline-flex items-center gap-1"><span className="h-3 w-3 rounded-sm border-2 border-dashed border-wayne-red" /> comes with it, taken off</span><span className="inline-flex items-center gap-1"><span className="h-3 w-3 rounded-sm border border-wayne-border bg-white" /> not on it</span><span>Red − takes a portion off, green + adds one. What it comes with is free; extra portions are charged.</span></p>
-        {item.variants.length ? <fieldset className="mt-3"><legend className="font-black">Size</legend><div className="mt-1.5 grid gap-2" style={{ gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, 9rem), 1fr))` }}>{item.variants.map((variant) => <button className={`flex min-h-16 items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-left ${variantId === variant.id ? "border-wayne-ok bg-wayne-ok/10" : "border-wayne-border"}`} key={variant.id} onClick={() => chooseSize(variant.id)} type="button"><span className="font-bold">{variant.name}</span><strong>{formatCents(variant.price_cents)}</strong></button>)}</div></fieldset> : null}
+        {item.variants.length ? <fieldset className="mt-3"><legend className="font-black">{needsSize ? "Choose a size" : "Size"}</legend><div className="mt-1.5 grid gap-2" style={{ gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, 9rem), 1fr))` }}>{item.variants.map((variant) => <button aria-pressed={variantId === variant.id} className={`flex min-h-16 items-center justify-between gap-2 rounded-xl border px-3 py-1.5 text-left ${variantId === variant.id ? "border-wayne-ok bg-wayne-ok/10" : "border-wayne-border"}`} key={variant.id} onClick={() => chooseSize(variant.id)} type="button"><span className="font-bold">{variant.name}</span><strong>{formatCents(variant.price_cents)}</strong></button>)}</div></fieldset> : null}
         {item.modifier_groups.length ? sections.map((section, sectionIndex) => {
           const group = section;
           const entries = [section, ...(sectionIndex === 0 ? item.modifier_groups.filter((candidate) => candidate.id !== section.id && isExtras(candidate)) : [])].flatMap((source) => visibleChoices(source).map((choice) => ({ group: source, choice })));
@@ -187,7 +194,7 @@ export function PosItemDialog({ initialLine, item, onAdd, onClose }: { initialLi
         </> : null}
         <label className="mt-3 grid gap-1 font-bold">{item.special_bundle ? "Bundle notes" : "Item notes"}<textarea className="rounded-xl border p-2 font-normal" maxLength={500} onChange={(event) => setInstructions(event.target.value)} rows={1} value={instructions} /></label>
       </FitToSpace>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-4 border-t border-wayne-border px-4 py-2"><div className="flex items-center gap-2"><button aria-label="Decrease item quantity" className="h-12 w-12 rounded-xl border" onClick={() => setQuantity(Math.max(1, quantity - 1))} type="button">−</button><strong>{quantity}</strong><button aria-label="Increase item quantity" className="h-12 w-12 rounded-xl border" onClick={() => setQuantity(Math.min(20, quantity + 1))} type="button">+</button></div><Button className="min-h-14" onClick={add}>{initialLine ? "Save changes" : "Add to ticket"} · {formatCents(cartLineUnitCents(draftMenu, draftLine) * quantity)}</Button></div>
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-4 border-t border-wayne-border px-4 py-2"><div className="flex items-center gap-2"><button aria-label="Decrease item quantity" className="h-12 w-12 rounded-xl border" onClick={() => setQuantity(Math.max(1, quantity - 1))} type="button">−</button><strong>{quantity}</strong><button aria-label="Increase item quantity" className="h-12 w-12 rounded-xl border" onClick={() => setQuantity(Math.min(20, quantity + 1))} type="button">+</button></div><Button className="min-h-14" disabled={needsSize} onClick={add}>{initialLine ? "Save changes" : "Add to ticket"}{needsSize ? null : ` · ${formatCents(cartLineUnitCents(draftMenu, draftLine) * quantity)}`}</Button></div>
       {error ? <p aria-live="polite" className="mx-4 mb-3 shrink-0 rounded-lg bg-wayne-alert-soft p-3 font-bold text-wayne-alert">{error}</p> : null}
     </section>
   </div>;

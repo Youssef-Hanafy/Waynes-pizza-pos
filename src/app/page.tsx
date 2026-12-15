@@ -8,7 +8,9 @@ import { SiteFooter } from "@/components/site/site-footer";
 import { SiteHeader } from "@/components/site/site-header";
 import { StartOrder } from "@/components/site/start-order";
 import { DealCard } from "@/components/site/deal-card";
-import { getStoreSettings, storefrontSettings } from "@/lib/content/queries";
+import { SpecialCard } from "@/components/site/special-card";
+import { getPublicSpecials } from "@/lib/menu/specials";
+import { getStoreSettings, requireStorefront } from "@/lib/content/queries";
 import { brandNames } from "@/lib/content/schemas";
 import { isOnlineOrderingAvailable } from "@/lib/payments/queries";
 import { formatAddress } from "@/lib/content/schemas";
@@ -28,10 +30,14 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function HomePage() {
-  const [settings, menu, promotions] = await Promise.all([
-    storefrontSettings(),
+  const storefront = requireStorefront();
+  const [{ settings }, menu, promotions, specials] = await Promise.all([
+    storefront,
     getPublicMenu(),
     getPublicPromotions(),
+    storefront.then(({ workspace }) =>
+      workspace?.workspace_slug === "waynes-pizza" ? getPublicSpecials() : [],
+    ),
   ]);
   const brand = brandNames(settings);
 
@@ -116,6 +122,16 @@ export default async function HomePage() {
         />
         {settings.general_notice && (
           <div className="site-notice">{settings.general_notice}</div>
+        )}
+        {specials.length > 0 && (
+          <section aria-labelledby="limited-time-items-title" className="site-container pt-10" id="limited-time-items">
+            <div className="section-heading">
+              <h2 id="limited-time-items-title">Limited-time items</h2>
+            </div>
+            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              {specials.map((special) => <SpecialCard key={special.id} special={special} />)}
+            </div>
+          </section>
         )}
         <section className="site-container category-section">
           <div className="section-heading">

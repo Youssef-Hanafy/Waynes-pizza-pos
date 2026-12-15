@@ -1,4 +1,6 @@
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
+import { RewardsButton, RewardsExperience } from "../src/components/site/rewards-experience";
 import { CheckoutClient } from "../src/app/checkout/checkout-client";
 import { OrderMenuClient } from "../src/app/menu/order-menu-client";
 import { useEffect, useState } from "react";
@@ -28,11 +30,18 @@ function Fixture() {
   if (location.pathname === "/reader-payments") return <PaymentsScreen initialOrderId={order.id} keyedCardConfig={null} timeZone="America/New_York" />;
   if (location.pathname === "/tablet") return <CustomerScreen storeName="Wayne's Pizza" />;
   if (location.pathname === "/modifiers") return <><PosItemDialog initialLine={null} item={item} onAdd={setDone} onClose={() => {}} /><output>{done ? JSON.stringify(done) : ""}</output></>;
-  if (["/online-notes", "/online-payarc", "/menu-notes"].includes(location.pathname)) {
+  if (location.pathname === "/rewards") {
+    return <PathnameContext.Provider value="/rewards">
+      <RewardsButton>Join rewards</RewardsButton>
+      <RewardsExperience delayMs={15_000} />
+    </PathnameContext.Provider>;
+  }
+  if (["/online-notes", "/online-payarc", "/online-tip", "/menu-notes"].includes(location.pathname)) {
+    const customTips = location.pathname === "/online-tip";
     const router = { bfcacheId: "fixture", back() {}, forward() {}, refresh() {}, hmrRefresh() {}, push() {}, replace() {}, prefetch: async () => {} };
     const menu = [{ id: id(10), name: "Pizza", description: "", image_path: null, image_alt: "", items: [item] }];
     return <AppRouterContext.Provider value={router}>{location.pathname !== "/menu-notes"
-      ? <CheckoutClient fulfillment="pickup" menu={menu} paymentConfig={location.pathname === "/online-payarc" ? { provider: "payarc", client_id: "public-client", environment: "sandbox", online_card_enabled: true } : null} settings={{ delivery_enabled: true, delivery_fee_cents: 200, delivery_minimum_cents: 0, pickup_enabled: true, pickup_minimum_cents: 0, suggested_tip_percentages: [], tax_rate_basis_points: 700, test_ordering_enabled: true, tips_enabled: false }} />
+      ? <CheckoutClient customTipsEnabled={customTips} fulfillment="pickup" menu={menu} paymentConfig={location.pathname === "/online-payarc" ? { provider: "payarc", client_id: "public-client", environment: "sandbox", online_card_enabled: true } : null} settings={{ delivery_enabled: true, delivery_fee_cents: 200, delivery_minimum_cents: 0, pickup_enabled: true, pickup_minimum_cents: 0, suggested_tip_percentages: customTips ? [20] : [], tax_rate_basis_points: 700, test_ordering_enabled: true, tips_enabled: customTips }} />
       : <OrderMenuClient menu={menu} initialFulfillment="pickup" orderingOpen pickupEnabled deliveryEnabled timezone="America/New_York" initialItemId={item.id} pickupMinutes={20} deliveryMinutes={40} />}</AppRouterContext.Provider>;
   }
   const originalCard = location.pathname === "/online-extra";

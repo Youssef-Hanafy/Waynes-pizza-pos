@@ -20,6 +20,11 @@ const mixed = [largePizza, { menu_item_id: wings, variant_id: eight, quantity: 1
 let db: Awaited<ReturnType<typeof startTipPostgres>>;
 beforeAll(async () => {
   db = await startTipPostgres();
+  await db.admin.query(`update public.store_settings
+    set ordering_open = true, online_ordering_hours = (
+      select jsonb_object_agg(day, '{"closed": false, "open": "00:00", "close": "24:00"}'::jsonb)
+      from unnest(array['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']) as weekdays(day)
+    )`);
   await db.admin.query("insert into public.menu_categories(id, name) values($1, 'Bundle fixtures')", [category]);
   await db.admin.query(
     `insert into public.menu_items(id, category_id, name, base_price_cents)
@@ -185,4 +190,25 @@ it("publishes delivery-only and pickup-only availability and enforces it at onli
   await expect(submit(pickup, "delivery")).rejects.toThrow(/unavailable/i);
   await expect(submit(id, "delivery")).resolves.toHaveProperty("rowCount", 1);
   await expect(submit(pickup, "pickup")).resolves.toHaveProperty("rowCount", 1);
+});
+
+it("publishes a bundle’s website copy, photo and current price without replacing its recipe description", async () => {
+  const id = await rpc<string>("public.wayne_save_bundle_special($1, $2)", [null, {
+    name: "Limited bundle", price_cents: 2799, components: mixed,
+    special_pickup: true, special_online_pickup: true,
+  }]);
+  const description = "Four favorites for pizza night.";
+  await db.admin.query("update public.menu_items set special_web_description = $1, image_path = $2 where id = $3",
+    [description, "items/limited-bundle.webp", id]);
+  const revision = (await db.admin.query("select menu_revision from public.menu_items where id = $1", [id])).rows[0].menu_revision;
+  await save("Limited bundle", 2499, mixed, id, revision);
+
+  const offers = () => rpc<{ id: string }[]>("public.hanafy_public_specials($1)", ["www.waynespizzaofworcester.com"]);
+  expect((await offers()).find((offer) => offer.id === id)).toMatchObject({
+    description, image_path: "items/limited-bundle.webp", price_cents: 2499, online_pickup: true,
+  });
+  const pos = publicMenuSchema.parse(await rpc("public.wayne_pos_menu_cached()"));
+  expect(pos.flatMap((category) => category.items).find((item) => item.id === id)?.description).toContain("1× Large Cheese Pizza");
+  await db.admin.query("update public.menu_items set special_ends_on = '2000-01-01' where id = $1", [id]);
+  expect((await offers()).some((offer) => offer.id === id)).toBe(false);
 });

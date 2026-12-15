@@ -542,6 +542,57 @@ function specialsRedirect(message: string, key: "error" | "saved" = "saved"): ne
   redirect(`/admin/menu/specials?${key}=${encodeURIComponent(message)}`);
 }
 
+export async function saveSpecialWebsiteDetailsAction(formData: FormData) {
+  const access = await requirePermission("menu.manage", "/admin/menu/specials");
+  if (access.workspace_slug !== "waynes-pizza" || !access.workspace_id) {
+    specialsRedirect("Website details are unavailable for this workspace.", "error");
+  }
+  const id = z.uuid().safeParse(formData.get("id"));
+  const revision = z.coerce.number().int().nonnegative().safeParse(text(formData, "expected_revision"));
+  if (!id.success || !revision.success) specialsRedirect("Reopen the special before saving.", "error");
+
+  const description = text(formData, "description").trim();
+  const imageAlt = text(formData, "image_alt").trim();
+  if (description.length > 2000 || imageAlt.length > 300) {
+    specialsRedirect("Keep the description within 2,000 characters and the photo description within 300.", "error");
+  }
+
+  let imagePath: string | null = null;
+  try {
+    const image = formData.get("image");
+    if (image instanceof File) imagePath = await uploadOptimizedImage(image, "items");
+  } catch (error) {
+    specialsRedirect(error instanceof Error ? error.message : "Image upload failed.", "error");
+  }
+
+  const supabase = await createServerSupabaseClient();
+  const { data, error } = await supabase
+    .from("menu_items")
+    .update({
+      special_web_description: description || null,
+      image_alt: imageAlt,
+      ...(imagePath ? { image_path: imagePath } : {}),
+    })
+    .eq("id", id.data)
+    .eq("workspace_id", access.workspace_id)
+    .eq("menu_revision", revision.data)
+    .eq("special", true)
+    .is("archived_at", null)
+    .select("name")
+    .maybeSingle();
+  // A copied special can still share its previous photo with the regular item.
+  // Only clean up the newly uploaded file when the update is known to have failed.
+  if (error || !data) {
+    if (imagePath && (!error || /^[0-9A-Z]{5}$/.test(error.code))) await removeUploadedImage(imagePath);
+    specialsRedirect(error?.message ?? "This special changed. Reopen it before saving.", "error");
+  }
+
+  revalidateMenu();
+  revalidatePath("/offers");
+  revalidatePath("/admin/menu/specials");
+  specialsRedirect(`${data.name} website details saved.`);
+}
+
 export async function saveBundleSpecialAction(_previousError: string, formData: FormData): Promise<string> {
   await requirePermission("menu.manage", "/admin/menu/specials");
   const id = z.uuid().nullable().safeParse(text(formData, "id") || null);

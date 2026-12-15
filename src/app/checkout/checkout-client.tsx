@@ -13,7 +13,7 @@ import {
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { formatCents, type PublicMenu } from "@/lib/menu/schemas";
+import { formatCents, parseMoneyToCents, type PublicMenu } from "@/lib/menu/schemas";
 import {
   CART_STORAGE_KEY,
   cartLineUnitCents,
@@ -22,7 +22,7 @@ import {
   findMenuItem,
   readCart,
 } from "@/lib/orders/cart";
-import { orderCreatedSchema, type CartLine } from "@/lib/orders/schemas";
+import { checkoutInputSchema, orderCreatedSchema, type CartLine } from "@/lib/orders/schemas";
 import { rewardsConsentText } from "@/lib/wayne/rewards";
 import { useStorefrontBrand } from "@/components/site/storefront-brand";
 import { SAVED_PROMO_STORAGE_KEY } from "@/lib/promotions/member-offers";
@@ -54,6 +54,7 @@ import { uuid } from "@/lib/uuid";
 
 type Fulfillment = "pickup" | "delivery";
 type Props = {
+  customTipsEnabled?: boolean;
   fulfillment: Fulfillment;
   menu: PublicMenu;
   /** Present only when the owner has switched real card payment on. */
@@ -72,6 +73,7 @@ type Props = {
 };
 
 export function CheckoutClient({
+  customTipsEnabled = false,
   fulfillment,
   menu,
   paymentConfig,
@@ -81,7 +83,8 @@ export function CheckoutClient({
   const brand = useStorefrontBrand();
   const [cart, setCart] = useState<CartLine[]>([]);
   const [ready, setReady] = useState(false);
-  const [tipCents, setTipCents] = useState(0);
+  const [presetTipCents, setPresetTipCents] = useState(0);
+  const [customTip, setCustomTip] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const tokenizer = useRef<Tokenizer | null>(null);
@@ -124,6 +127,17 @@ export function CheckoutClient({
     return !item || !isAvailableForOnlineFulfillment(item, fulfillment);
   });
   const subtotal = cartSubtotalCents(menu, cart);
+  const typedTip = customTip.trim();
+  const customTipCents = typedTip && typedTip !== "."
+    ? parseMoneyToCents(typedTip.replace(/^\./, "0.").replace(/\.$/, ""))
+    : null;
+  const invalidTip = typedTip !== "" && (
+    customTipCents === null ||
+    customTipCents > subtotal ||
+    !checkoutInputSchema.shape.tip_cents.safeParse(customTipCents).success
+  );
+  const tipCents = typedTip ? (invalidTip ? 0 : customTipCents ?? 0) : presetTipCents;
+
   const deliveryFee =
     fulfillment === "delivery" ? settings.delivery_fee_cents : 0;
   // The delivery fee is not taxed (owner, 2026-10-11).
@@ -219,9 +233,14 @@ export function CheckoutClient({
     queueMicrotask(() => void applyPromo(saved));
   }, [applyPromo, cart.length, ready]);
 
+  function selectTip(cents: number) {
+    setCustomTip("");
+    setPresetTipCents(cents);
+  }
+
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending || cartHasUnavailableItems) return;
+    if (pending || cartHasUnavailableItems || invalidTip) return;
     setError("");
     /* Never take payment for a code the customer hasn't seen the savings for:
        apply it first, show the new total, and let them tap Pay again. */
@@ -696,7 +715,7 @@ export function CheckoutClient({
             <div className="mt-2 flex flex-wrap gap-2">
               <button
                 className="rounded-full border px-3 py-2 text-sm font-bold"
-                onClick={() => setTipCents(0)}
+                onClick={() => selectTip(0)}
                 type="button"
               >
                 None
@@ -706,7 +725,7 @@ export function CheckoutClient({
                   className="rounded-full border px-3 py-2 text-sm font-bold"
                   key={percent}
                   onClick={() =>
-                    setTipCents(Math.round((subtotal * percent) / 100))
+                    selectTip(Math.round((subtotal * percent) / 100))
                   }
                   type="button"
                 >
@@ -714,6 +733,22 @@ export function CheckoutClient({
                 </button>
               ))}
             </div>
+            {customTipsEnabled ? (
+              <Input
+                className="mt-3 max-w-64"
+                error={invalidTip ? `Enter a tip up to ${formatCents(subtotal)}, with up to two decimal places.` : undefined}
+                id="custom-tip"
+                inputMode="decimal"
+                label="Custom tip ($)"
+                maxLength={12}
+                onChange={(event) => {
+                  setPresetTipCents(0);
+                  setCustomTip(event.target.value);
+                }}
+                placeholder="0.00"
+                value={customTip}
+              />
+            ) : null}
           </div>
         ) : null}
         {subtotal < minimum ? (
@@ -740,6 +775,7 @@ export function CheckoutClient({
           disabled={
             pending ||
             promoChecking ||
+            invalidTip ||
             !enabled ||
             cartHasUnavailableItems ||
             subtotal < minimum ||

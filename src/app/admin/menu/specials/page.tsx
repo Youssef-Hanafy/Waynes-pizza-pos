@@ -2,12 +2,13 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { requirePermission } from "@/lib/auth/access";
 import { getWorkspaceStoreSettings } from "@/lib/content/queries";
 import { bundleComponentLabel, type BundleComponent } from "@/lib/menu/bundle-specials";
 import { formatCents } from "@/lib/menu/schemas";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
-import { removeSpecialAction, saveSpecialAction, saveSpecialPricesAction } from "../actions";
+import { removeSpecialAction, saveSpecialAction, saveSpecialPricesAction, saveSpecialWebsiteDetailsAction } from "../actions";
 import { BundleForm, type BundleOptions } from "./bundle-form";
 import { SpecialChannels } from "./special-channels";
 
@@ -23,6 +24,9 @@ type Item = {
   sold_out: boolean;
   special: boolean;
   special_note: string;
+  special_web_description: string | null;
+  image_path: string | null;
+  image_alt: string;
   special_ends_on: string | null;
   special_pickup: boolean;
   special_delivery: boolean;
@@ -37,11 +41,12 @@ type Category = { id: string; name: string };
 type Variant = { id: string; name: string; price_cents: number; sort_order: number };
 
 export default async function SpecialsPage({ searchParams }: { searchParams: Promise<{ add?: string; saved?: string; error?: string }> }) {
-  await requirePermission("menu.manage", "/admin/menu/specials");
+  const access = await requirePermission("menu.manage", "/admin/menu/specials");
+  const websiteDetailsEnabled = access.workspace_slug === "waynes-pizza";
   const supabase = await createServerSupabaseClient();
   const [{ data: itemData, error: itemError }, { data: categoryData, error: categoryError }, params, settings] = await Promise.all([
     supabase.from("menu_items")
-      .select("id,category_id,name,base_price_cents,pos_visible,sold_out,special,special_note,special_ends_on,special_pickup,special_delivery,special_online_pickup,special_online_delivery,special_source_item_id,special_bundle,menu_revision,menu_item_variants(id,name,price_cents,sort_order,active,archived_at)")
+      .select("id,category_id,name,base_price_cents,pos_visible,sold_out,special,special_note,special_web_description,image_path,image_alt,special_ends_on,special_pickup,special_delivery,special_online_pickup,special_online_delivery,special_source_item_id,special_bundle,menu_revision,menu_item_variants(id,name,price_cents,sort_order,active,archived_at)")
       .is("archived_at", null).order("sort_order").order("name"),
     supabase.from("menu_categories").select("id,name").is("archived_at", null).order("sort_order").order("name"),
     searchParams,
@@ -80,6 +85,7 @@ export default async function SpecialsPage({ searchParams }: { searchParams: Pro
       <h1 className="mt-3 text-4xl font-black">⭐ Specials</h1>
       <p className="mt-3 max-w-3xl text-wayne-muted">
         Choose where each special can be ordered and set its price.
+        {websiteDetailsEnabled ? " Turn on online pickup or delivery to feature it under Limited-time items on the homepage." : null}
       </p>
       {params.saved ? <p className="mt-5 rounded-xl border border-wayne-ok/30 bg-wayne-ok-soft p-4 font-semibold text-wayne-ok">{params.saved}</p> : null}
       {params.error ? <p className="mt-5 rounded-xl border border-wayne-alert/30 bg-wayne-alert-soft p-4 font-semibold text-wayne-alert">{params.error}</p> : null}
@@ -141,6 +147,22 @@ export default async function SpecialsPage({ searchParams }: { searchParams: Pro
                     <Button type="submit">Save</Button>
                   </form>
                 </>}
+                {websiteDetailsEnabled ? (
+                  <details className="mt-4 border-t border-wayne-border pt-4">
+                    <summary className="cursor-pointer font-bold">Website photo and description</summary>
+                    <form action={saveSpecialWebsiteDetailsAction} className="mt-3 grid gap-3" key={item.menu_revision}>
+                      <input name="id" type="hidden" value={item.id} />
+                      <input name="expected_revision" type="hidden" value={item.menu_revision} />
+                      <label className="grid gap-1.5 text-sm font-semibold">
+                        Website description
+                        <textarea className="rounded-xl border border-wayne-border px-3.5 py-2 font-normal" defaultValue={item.special_web_description ?? ""} maxLength={2000} name="description" placeholder="Use the menu description" rows={3} />
+                      </label>
+                      <Input accept="image/jpeg,image/png,image/webp,image/avif" hint={item.image_path ? "A photo is already saved. Choose a file to replace it." : "JPEG, PNG, WebP, or AVIF up to 5 MB."} id={`special-photo-${item.id}`} label="Photo" name="image" type="file" />
+                      <Input defaultValue={item.image_alt} id={`special-photo-alt-${item.id}`} label="Photo description for screen readers" maxLength={300} name="image_alt" />
+                      <Button className="justify-self-start" type="submit">Save website details</Button>
+                    </form>
+                  </details>
+                ) : null}
               </Card>
             );
           })}
