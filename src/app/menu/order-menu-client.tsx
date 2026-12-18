@@ -321,6 +321,7 @@ export function OrderMenuClient({
                 <MenuImage
                   alt={category.image_alt || category.name}
                   name={category.name}
+                  category={category.name}
                   path={category.image_path}
                   sizes="(max-width: 700px) 45vw, 200px"
                 />

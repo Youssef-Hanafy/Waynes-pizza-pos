@@ -1,4 +1,5 @@
 import Image from "next/image";
+import type { CSSProperties } from "react";
 import Link from "next/link";
 import { MenuImage } from "./menu-image";
 import { SiteIcon } from "./site-icon";
@@ -8,17 +9,19 @@ import { formatCents, type PublicMenu } from "@/lib/menu/schemas";
 import { choicePriceDeltaCents } from "@/lib/orders/cart";
 
 const flavorArtwork = new Map([
-  ["sweet asian chilli", { path: "/limited-time/sweet-asian-chilli.webp", description: "Sweet, tangy and sticky." }],
-  ["mango habanero", { path: "/limited-time/mango-habanero.webp", description: "Sweet mango with a fiery kick." }],
-  ["garlic parm", { path: "/limited-time/garlic-parm.webp", description: "Rich, savory and garlicky." }],
+  ["sweet asian chilli", { path: "/limited-time/sweet-asian-chilli.webp", description: "Sweet, tangy and sticky.", tone: "#b42423" }],
+  ["mango habanero", { path: "/limited-time/mango-habanero.webp", description: "Sweet mango with a fiery kick.", tone: "#e86816" }],
+  ["garlic parm", { path: "/limited-time/garlic-parm.webp", description: "Rich, savory and garlicky.", tone: "#14583b" }],
 ]);
 
 export function LimitedTimeBanner({ orderable }: { orderable: boolean }) {
   return (
     <a className="limited-time-banner" href="#limited-time-items">
-      <span>Limited time only</span>
+      <span className="limited-time-banner-burst" aria-hidden="true">✷</span>
+      <span className="limited-time-banner-callout">FLAVOR DROP!</span>
       <strong>{orderable ? "Order our limited-time items" : "Explore our limited-time menu"}</strong>
-      <SiteIcon name="arrow" size={19} />
+      <span className="limited-time-banner-action">Grab ’em <SiteIcon name="arrow" size={19} /></span>
+      <span className="limited-time-banner-burst" aria-hidden="true">✷</span>
     </a>
   );
 }
@@ -73,13 +76,13 @@ function LimitedTimeCard({ item, flavor, orderingAvailable, timezone }: {
   const href = `/menu?item=${item.id}${flavor ? `&flavor=${flavor.id}` : ""}`;
   return (
     <article className="limited-time-card group">
-      <div className="limited-time-photo">
+      <div className="limited-time-photo" style={artwork ? { "--limited-photo-tone": artwork.tone } as CSSProperties : undefined}>
         {artwork ? (
           <div className="menu-photo">
-            <Image alt={name} className="menu-photo-img" fill sizes="(max-width: 600px) 44vw, (max-width: 900px) 44vw, 300px" src={artwork.path} />
+            <Image alt={name} className="menu-photo-img" fill unoptimized sizes="(max-width: 600px) 44vw, (max-width: 900px) 44vw, 300px" src={artwork.path} />
           </div>
         ) : (
-          <MenuImage alt={item.image_alt || name} name={name} path={item.image_path} sizes="(max-width: 600px) 44vw, (max-width: 900px) 44vw, 300px" />
+          <MenuImage alt={item.image_alt || name} name={name} category="Limited Time" path={item.image_path} sizes="(max-width: 600px) 44vw, (max-width: 900px) 44vw, 300px" />
         )}
         <span className="limited-time-tag">{comingSoon ? "Coming soon" : item.sold_out ? "Sold out" : "Limited time"}</span>
       </div>

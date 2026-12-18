@@ -1,5 +1,6 @@
 import Image from "next/image";
 import { getPublicAssetUrl } from "@/lib/images/public-url";
+import { isLimitedTimeCategory } from "@/lib/menu/limited-time";
 
 /*
  * Every photo on the storefront is owner-uploaded through Admin -> Menu photos
@@ -14,6 +15,7 @@ export function MenuImage({
   alt,
   path,
   name,
+  category,
   preload = false,
   sizes = "(max-width: 640px) 90vw, (max-width: 1024px) 45vw, 28vw",
 }: {
@@ -24,15 +26,17 @@ export function MenuImage({
   name?: string;
   sizes?: string;
 }) {
+  const limited = isLimitedTimeCategory({ name: category ?? "" });
   const url = getPublicAssetUrl(path);
   if (!url) return <MenuImageFallback label={name} />;
 
   return (
-    <div className="menu-photo">
+    <div className={`menu-photo${limited ? " menu-photo-contained" : ""}`}>
       <Image
         alt={alt}
         className="menu-photo-img"
         fill
+        unoptimized={limited}
         preload={preload}
         sizes={sizes}
         src={url}

@@ -10,10 +10,13 @@ import { BrandMark } from "./brand-mark";
 import { SiteIcon } from "./site-icon";
 import { SiteNavigation } from "./site-navigation";
 import { SocialLinks } from "./social-links";
+import { getPublicMenu } from "@/lib/menu/queries";
+import { isLimitedTimeCategory } from "@/lib/menu/limited-time";
 
 export async function SiteHeader({ settings }: { settings: StoreSettings }) {
   // Rewards is a text program: offered only where this business has SMS on.
   const { services, workspace } = await getStorefront();
+  const limitedTime = workspace?.workspace_slug === "waynes-pizza" && (await getPublicMenu()).some((category) => isLimitedTimeCategory(category) && category.items.length > 0);
   const rewardsEnabled = services.includes("sms");
   const rewardsDelayMs = workspace?.workspace_slug === "waynes-pizza" ? 15_000 : undefined;
   const logoUrl = getPublicAssetUrl(settings.logo_path);
@@ -34,7 +37,7 @@ export async function SiteHeader({ settings }: { settings: StoreSettings }) {
       </div>
       {rewardsEnabled ? <RewardsExperience delayMs={rewardsDelayMs} /> : null}
       <header className="site-header">
-        <div className="site-container header-inner">
+        <div className={`site-container header-inner${limitedTime ? " has-limited-time-nav" : ""}`}>
           <Link
             className="site-logo"
             href="/"
@@ -68,7 +71,7 @@ export async function SiteHeader({ settings }: { settings: StoreSettings }) {
             </div>
           </div>
           <SocialLinks className="header-social" settings={settings} />
-          <SiteNavigation social={<SocialLinks settings={settings} />} />
+          <SiteNavigation limitedTime={limitedTime} social={<SocialLinks settings={settings} />} />
         </div>
       </header>
     </>

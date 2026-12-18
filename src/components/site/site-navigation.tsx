@@ -4,7 +4,7 @@ import { usePathname } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import { SiteIcon } from "./site-icon";
 
-export function SiteNavigation({ social }: { social?: ReactNode }) {
+export function SiteNavigation({ social, limitedTime = false }: { social?: ReactNode; limitedTime?: boolean }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
   return (
@@ -24,7 +24,9 @@ export function SiteNavigation({ social }: { social?: ReactNode }) {
             {link.label}
           </Link>
         ))}
+        {limitedTime && <LimitedTimeNavLink />}
       </nav>
+      {limitedTime && <LimitedTimeNavLink mobile />}
       <Link href="/menu#cart" className="header-cart"><SiteIcon name="bag" size={19} /><span>Cart</span></Link>
       <Link className="order-button header-order" href="/menu">
         <SiteIcon name="bag" size={18} /> Order now{" "}
@@ -61,9 +63,20 @@ export function SiteNavigation({ social }: { social?: ReactNode }) {
               <SiteIcon name="arrow" />
             </Link>
           ))}
+          {limitedTime && <LimitedTimeNavLink onClick={() => setOpen(false)} />}
           {social}
         </nav>
       )}
     </>
+  );
+}
+
+function LimitedTimeNavLink({ mobile = false, onClick }: { mobile?: boolean; onClick?: () => void }) {
+  return (
+    <Link className={`limited-time-nav-link${mobile ? " limited-time-mobile-link" : ""}`} href="/#limited-time-items" onClick={onClick}>
+      <span aria-hidden="true" className="limited-time-nav-spark">✦</span>
+      <span>Limited Time</span>
+      <SiteIcon name="arrow" size={15} />
+    </Link>
   );
 }
