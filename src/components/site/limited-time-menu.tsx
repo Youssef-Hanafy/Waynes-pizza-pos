@@ -9,9 +9,9 @@ import { formatCents, type PublicMenu } from "@/lib/menu/schemas";
 import { choicePriceDeltaCents } from "@/lib/orders/cart";
 
 const flavorArtwork = new Map([
-  ["sweet asian chilli", { path: "/limited-time/sweet-asian-chilli.webp", description: "Sweet, tangy and sticky.", tone: "#b42423", glow: "#ed382e" }],
-  ["mango habanero", { path: "/limited-time/mango-habanero.webp", description: "Sweet mango with a fiery kick.", tone: "#e86816", glow: "#ff9519" }],
-  ["garlic parm", { path: "/limited-time/garlic-parm.webp", description: "Rich, savory and garlicky.", tone: "#14583b", glow: "#21a661" }],
+  ["sweet asian chilli", { path: "/limited-time/sweet-asian-chilli.webp", description: "Non-breaded. Sweet, tangy and sticky.", tone: "#b42423", glow: "#ed382e" }],
+  ["mango habanero", { path: "/limited-time/mango-habanero.webp", description: "Non-breaded. Sweet mango with a fiery kick.", tone: "#e86816", glow: "#ff9519" }],
+  ["garlic parm", { path: "/limited-time/garlic-parm.webp", description: "Non-breaded. Rich, savory and garlicky.", tone: "#14583b", glow: "#21a661" }],
 ]);
 
 export function LimitedTimeBanner({ orderable }: { orderable: boolean }) {
