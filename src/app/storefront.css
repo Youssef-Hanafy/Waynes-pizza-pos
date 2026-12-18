@@ -3399,19 +3399,20 @@
 /* Each featured food card borrows its halo from its own artwork. */
 .limited-time-card {
   --limited-photo-tone: #5b295c;
-  border-color: color-mix(in srgb, var(--limited-photo-tone) 52%, #fff);
+  --limited-glow-tone: #b547d0;
+  border-color: color-mix(in srgb, var(--limited-glow-tone) 78%, #fff);
   box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--limited-photo-tone) 40%, transparent),
-    0 0 16px 2px color-mix(in srgb, var(--limited-photo-tone) 30%, transparent),
-    0 6px 12px #163c2b0b;
+    0 0 0 2px color-mix(in srgb, var(--limited-glow-tone) 72%, transparent),
+    0 0 13px 3px color-mix(in srgb, var(--limited-glow-tone) 58%, transparent),
+    0 0 25px 4px color-mix(in srgb, var(--limited-glow-tone) 34%, transparent);
   transition: box-shadow .2s ease;
 }
 .limited-time-card:hover,
 .limited-time-card:focus-within {
   box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--limited-photo-tone) 65%, transparent),
-    0 0 20px 3px color-mix(in srgb, var(--limited-photo-tone) 43%, transparent),
-    0 6px 12px #163c2b0b;
+    0 0 0 2px color-mix(in srgb, var(--limited-glow-tone) 90%, transparent),
+    0 0 17px 4px color-mix(in srgb, var(--limited-glow-tone) 72%, transparent),
+    0 0 30px 5px color-mix(in srgb, var(--limited-glow-tone) 46%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
   .limited-time-card { transition: none; }

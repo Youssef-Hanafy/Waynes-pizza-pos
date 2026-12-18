@@ -9,9 +9,9 @@ import { formatCents, type PublicMenu } from "@/lib/menu/schemas";
 import { choicePriceDeltaCents } from "@/lib/orders/cart";
 
 const flavorArtwork = new Map([
-  ["sweet asian chilli", { path: "/limited-time/sweet-asian-chilli.webp", description: "Sweet, tangy and sticky.", tone: "#b42423" }],
-  ["mango habanero", { path: "/limited-time/mango-habanero.webp", description: "Sweet mango with a fiery kick.", tone: "#e86816" }],
-  ["garlic parm", { path: "/limited-time/garlic-parm.webp", description: "Rich, savory and garlicky.", tone: "#14583b" }],
+  ["sweet asian chilli", { path: "/limited-time/sweet-asian-chilli.webp", description: "Sweet, tangy and sticky.", tone: "#b42423", glow: "#ed382e" }],
+  ["mango habanero", { path: "/limited-time/mango-habanero.webp", description: "Sweet mango with a fiery kick.", tone: "#e86816", glow: "#ff9519" }],
+  ["garlic parm", { path: "/limited-time/garlic-parm.webp", description: "Rich, savory and garlicky.", tone: "#14583b", glow: "#21a661" }],
 ]);
 
 export function LimitedTimeBanner({ orderable }: { orderable: boolean }) {
@@ -75,7 +75,7 @@ function LimitedTimeCard({ item, flavor, orderingAvailable, timezone }: {
   const artwork = flavor ? flavorArtwork.get(flavor.name.toLowerCase()) : undefined;
   const href = `/menu?item=${item.id}${flavor ? `&flavor=${flavor.id}` : ""}`;
   return (
-    <article className="limited-time-card group" style={artwork ? { "--limited-photo-tone": artwork.tone } as CSSProperties : undefined}>
+    <article className="limited-time-card group" style={artwork ? { "--limited-photo-tone": artwork.tone, "--limited-glow-tone": artwork.glow } as CSSProperties : undefined}>
       <div className="limited-time-photo">
         {artwork ? (
           <div className="menu-photo">
