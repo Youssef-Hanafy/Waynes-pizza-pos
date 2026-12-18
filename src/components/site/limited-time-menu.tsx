@@ -85,6 +85,7 @@ function LimitedTimeCard({ item, flavor, orderingAvailable, timezone }: {
           <MenuImage alt={item.image_alt || name} name={name} category="Limited Time" path={item.image_path} sizes="(max-width: 600px) 44vw, (max-width: 900px) 44vw, 300px" />
         )}
         <span className="limited-time-tag">{comingSoon ? "Coming soon" : item.sold_out ? "Sold out" : "Limited time"}</span>
+        {flavor && <span className="limited-time-fresh-wings">Fresh Wings</span>}
       </div>
       <div className="limited-time-copy">
         <h3>{name}</h3>

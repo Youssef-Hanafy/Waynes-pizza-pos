@@ -3231,6 +3231,34 @@
   text-transform: uppercase;
   box-shadow: 0 2px 8px #0002;
 }
+/* The wings use an attention-grabbing freshness stamp distinct from availability. */
+.limited-time-fresh-wings {
+  position: absolute;
+  inset: auto 10px 11px auto;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 5px 8px 5px 3px;
+  border: 2px solid #a9251e;
+  padding: 5px 9px;
+  background: #ffdc75;
+  color: #8c241c;
+  font-family: var(--font-archivo), sans-serif;
+  font-size: 13px;
+  font-weight: 950;
+  letter-spacing: .045em;
+  line-height: 1.15;
+  text-transform: uppercase;
+  box-shadow: 2px 2px 0 #a9251e, 0 0 10px #ffdc75aa;
+  transform: rotate(-4deg);
+}
+@media (max-width: 600px) {
+  .limited-time-fresh-wings {
+    right: 7px;
+    bottom: 8px;
+    padding: 4px 7px;
+    font-size: 10px;
+  }
+}
 .limited-time-copy {
   display: flex;
   flex: 1;
