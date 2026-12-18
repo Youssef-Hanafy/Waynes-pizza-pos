@@ -3278,15 +3278,19 @@
   min-height: 58px;
   gap: 18px;
   padding: 10px 20px;
-  background: repeating-linear-gradient(135deg, #ffcf5e 0 28px, #ffd66e 28px 56px);
-  border-block: 2px solid #a9251e;
-  color: #91291f;
+  background-color: #1b4933;
+  background-image:
+    linear-gradient(135deg, #ffcf5e24 25%, transparent 25% 50%, #ffcf5e24 50% 75%, transparent 75%),
+    linear-gradient(105deg, #17432e 0%, #24563c 35%, #a83429 66%, #98271f 100%);
+  background-size: 80px 80px, 100% 100%;
+  border-block: 2px solid #f4c661;
+  color: #fff1c3;
   font-size: clamp(15px, 1.5vw, 20px);
 }
-.limited-time-banner:hover { background: #ffdb82; }
+.limited-time-banner:hover { background-color: #24563c; }
 .limited-time-banner > .limited-time-banner-callout {
   padding: 6px 10px;
-  border: 2px solid #8f281e;
+  border: 2px solid #f4c661;
   border-radius: 4px;
   background: #a9251e;
   color: #fff9ee;
@@ -3314,7 +3318,7 @@
   border-radius: 0;
   font-size: 25px;
   line-height: 1;
-  color: #a9251e;
+  color: #ffd778;
 }
 .limited-time-banner:hover .limited-time-banner-action svg { transform: translateX(3px); transition: transform .18s ease; }
 .limited-time-nav-link {
@@ -3432,7 +3436,7 @@
   18% { transform: rotate(-12deg) scale(.92); }
 }
 @keyframes limited-banner-stripes {
-  to { background-position: 80px 0; }
+  to { background-position: 80px 0, 0 0; }
 }
 @keyframes limited-banner-glow {
   0%, 32%, 100% { box-shadow: 0 0 15px 3px #ffbd4299, inset 0 0 10px #fff6c580; }
@@ -3459,8 +3463,6 @@
     background-position: 50% 0;
   }
   .limited-time-banner {
-    background-image: linear-gradient(135deg, #ffcf5e 25%, #ffd66e 25% 50%, #ffcf5e 50% 75%, #ffd66e 75%);
-    background-size: 80px 80px;
     animation: limited-banner-stripes 5s linear infinite, limited-banner-glow 5.5s ease-in-out infinite;
   }
   .limited-time-banner > .limited-time-banner-callout {
