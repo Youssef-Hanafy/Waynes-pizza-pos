@@ -3169,3 +3169,106 @@
   .menu-product .menu-photo { width: 76px; height: 76px; }
   .brand-word { font-size: 21px; }
 }
+
+/* Limited-time items use the same live menu, item editor and cart as the rest of the storefront. */
+.limited-time-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 10px 18px;
+  background: #c53428;
+  color: #fff8e9;
+  text-align: center;
+  font-size: 15px;
+}
+.limited-time-banner:hover { background: #a92820; }
+.limited-time-banner > span {
+  border: 1px solid #fff8e9a0;
+  border-radius: 99px;
+  padding: 3px 10px;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  white-space: nowrap;
+}
+.limited-time-banner svg { flex-shrink: 0; }
+.limited-time-section {
+  padding-block: 56px 22px;
+  scroll-margin-top: 110px;
+}
+.limited-time-subtitle { margin-top: 8px; font-size: 16px; color: #697369; }
+.limited-time-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
+  gap: 18px;
+}
+.limited-time-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #21372c20;
+  border-radius: 14px;
+  background: white;
+  box-shadow: 0 5px 16px #163c2b0b;
+}
+.limited-time-photo { position: relative; overflow: hidden; }
+.limited-time-photo .menu-photo { aspect-ratio: 1.08; }
+.limited-time-tag {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  border-radius: 5px;
+  padding: 6px 10px;
+  background: #fff9ed;
+  color: #a92820;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  box-shadow: 0 2px 8px #0002;
+}
+.limited-time-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  padding: 18px;
+  gap: 9px;
+}
+.limited-time-copy h3 { font-size: 22px; font-weight: 900; line-height: 1.15; color: #163c2b; }
+.limited-time-copy > p { font-size: 14px; color: #626e65; line-height: 1.5; }
+.limited-time-bottom {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 9px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid #21372c19;
+}
+.limited-time-bottom > strong { font-size: 22px; font-weight: 900; color: #163c2b; }
+.limited-time-bottom > .limited-time-coming { color: #9c2a23; font-size: 16px; }
+.limited-time-bottom > span { font-size: 13px; font-weight: 700; color: #697369; }
+.limited-time-bottom .order-button { gap: 8px; min-height: 44px; padding: 9px 12px; font-size: 13px; }
+@media (max-width: 600px) {
+  .limited-time-banner { gap: 8px; padding: 9px 12px; font-size: 13px; }
+  .limited-time-banner > span { display: none; }
+  .limited-time-section { padding-block: 34px 12px; scroll-margin-top: 90px; }
+  .limited-time-grid { grid-template-columns: 1fr 1fr; gap: 10px; }
+  .limited-time-copy { padding: 12px; gap: 6px; }
+  .limited-time-copy h3 { font-size: 17px; }
+  .limited-time-copy > p { font-size: 12px; }
+  .limited-time-tag { font-size: 9px; top: 8px; left: 8px; padding: 5px 7px; }
+  .limited-time-bottom > strong { font-size: 18px; }
+  .limited-time-bottom .order-button { width: 100%; gap: 6px; font-size: 12px; }
+}
+.limited-time-copy > .limited-time-portions {
+  margin-top: 1px;
+  font-weight: 750;
+  color: #163c2b;
+  font-size: 12px;
+}

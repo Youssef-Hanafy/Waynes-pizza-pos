@@ -9,6 +9,8 @@ import { SiteHeader } from "@/components/site/site-header";
 import { StartOrder } from "@/components/site/start-order";
 import { DealCard } from "@/components/site/deal-card";
 import { SpecialCard } from "@/components/site/special-card";
+import { LimitedTimeBanner, LimitedTimeMenu } from "@/components/site/limited-time-menu";
+import { isLimitedTimeCategory } from "@/lib/menu/limited-time";
 import { getPublicSpecials } from "@/lib/menu/specials";
 import { getStoreSettings, requireStorefront } from "@/lib/content/queries";
 import { brandNames } from "@/lib/content/schemas";
@@ -40,6 +42,7 @@ export default async function HomePage() {
     ),
   ]);
   const brand = brandNames(settings);
+  const limitedTime = menu.find((category) => isLimitedTimeCategory(category) && category.items.length);
 
   const allItems = menu.flatMap((category) =>
     category.items.map((item) => ({ ...item, categoryName: category.name })),
@@ -74,7 +77,7 @@ export default async function HomePage() {
   );
   const heroCategory =
     menu.find((category) => category.name === "Pizza" && category.image_path) ||
-    menu.find((category) => category.image_path);
+    menu.find((category) => category.image_path && !isLimitedTimeCategory(category));
   const mealCategory =
     menu.find(
       (category) => category.name === "Appetizers" && category.image_path,
@@ -107,6 +110,7 @@ export default async function HomePage() {
     <div className="storefront">
       <SiteHeader settings={settings} />
       <main id="main-content">
+        {limitedTime && <LimitedTimeBanner orderable={orderingAvailable && limitedTime.items.some((item) => !item.sold_out)} />}
         <StartOrder
           shortName={brand.shortName}
           stampWord={brand.brandName.startsWith(brand.shortName) ? brand.brandName.slice(brand.shortName.length).trim().toUpperCase() : ""}
@@ -123,10 +127,11 @@ export default async function HomePage() {
         {settings.general_notice && (
           <div className="site-notice">{settings.general_notice}</div>
         )}
+        {limitedTime && <LimitedTimeMenu category={limitedTime} orderingAvailable={orderingAvailable} timezone={settings.timezone} />}
         {specials.length > 0 && (
-          <section aria-labelledby="limited-time-items-title" className="site-container pt-10" id="limited-time-items">
+          <section aria-labelledby="specials-title" className="site-container pt-10" id="current-specials">
             <div className="section-heading">
-              <h2 id="limited-time-items-title">Limited-time items</h2>
+              <h2 id="specials-title">Current specials</h2>
             </div>
             <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
               {specials.map((special) => <SpecialCard key={special.id} special={special} />)}

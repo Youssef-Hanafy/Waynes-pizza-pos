@@ -7,6 +7,7 @@ import { isOnlineOrderingAvailable } from "@/lib/payments/queries";
 import { getPublicMenuResult } from "@/lib/menu/queries";
 import { isAvailableForOnlineFulfillment } from "@/lib/menu/availability";
 import { findMenuItem } from "@/lib/orders/cart";
+import { getLimitedTimeFlavorGroup } from "@/lib/menu/limited-time";
 import { OrderMenuClient } from "./order-menu-client";
 
 export const dynamic = "force-dynamic";
@@ -27,7 +28,7 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function MenuPage({
   searchParams,
 }: {
-  searchParams: Promise<{ fulfillment?: string; item?: string }>;
+  searchParams: Promise<{ fulfillment?: string; item?: string; flavor?: string }>;
 }) {
   const [settings, menu, params] = await Promise.all([
     storefrontSettings("online_ordering"),
@@ -42,6 +43,9 @@ export default async function MenuPage({
       && (!item || isAvailableForOnlineFulfillment(item, mode));
   const fulfillment = supports(requested) ? requested : supports(alternate) ? alternate : requested;
   const initialItemId = item && supports(fulfillment) ? item.id : undefined;
+  const initialChoiceId = item && initialItemId
+    ? getLimitedTimeFlavorGroup(item)?.choices.find((choice) => choice.id === params.flavor)?.id
+    : undefined;
   const orderingOpen = await isOnlineOrderingAvailable(settings);
   return (
     <div className="storefront flex min-h-screen flex-col">
@@ -66,6 +70,7 @@ export default async function MenuPage({
           <OrderMenuClient
             initialFulfillment={fulfillment}
             initialItemId={initialItemId}
+            initialChoiceId={initialChoiceId}
             pickupMinutes={settings.pickup_prep_minutes}
             deliveryMinutes={settings.delivery_estimate_minutes}
             menu={menu}

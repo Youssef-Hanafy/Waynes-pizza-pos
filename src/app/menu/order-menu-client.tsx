@@ -9,6 +9,7 @@ import { SiteIcon } from "@/components/site/site-icon";
 import { MenuImage } from "@/components/site/menu-image";
 import { Button } from "@/components/ui/button";
 import { isAvailableForOnlineFulfillment, isMenuItemAvailableNow } from "@/lib/menu/availability";
+import { getLimitedTimeFlavorGroup, isComingSoonItem, isLimitedTimeCategory } from "@/lib/menu/limited-time";
 import {
   countedPortions,
   groupSizeRule,
@@ -51,6 +52,7 @@ type Props = {
   deliveryEnabled: boolean;
   timezone: string;
   initialItemId?: string;
+  initialChoiceId?: string;
   pickupMinutes: number;
   deliveryMinutes: number;
 };
@@ -63,6 +65,7 @@ export function OrderMenuClient({
   deliveryEnabled,
   timezone,
   initialItemId,
+  initialChoiceId,
   pickupMinutes,
   deliveryMinutes,
 }: Props) {
@@ -79,6 +82,7 @@ export function OrderMenuClient({
     const item = initialItemId ? findMenuItem(menu, initialItemId) : undefined;
     return item && isAvailableForOnlineFulfillment(item, initialFulfillment) ? item : null;
   });
+  const [prefilledChoice, setPrefilledChoice] = useState(initialChoiceId);
   const [query, setQuery] = useState("");
   const [activeCategory, setActiveCategory] = useState(menu[0]?.id ?? "");
   const [announcement, setAnnouncement] = useState("");
@@ -383,6 +387,7 @@ export function OrderMenuClient({
               <div className="menu-product-grid">
                 {category.items.map((item) => {
                   const available = isMenuItemAvailableNow(item, timezone);
+                  const comingSoon = isLimitedTimeCategory(category) && isComingSoonItem(item);
                   return (
                     <article
                       className={`menu-product group ${item.sold_out || !available ? "opacity-65" : ""}`}
@@ -399,7 +404,7 @@ export function OrderMenuClient({
                         <div className="menu-product-heading">
                           <h3 className="menu-product-name">{item.special ? "⭐ " : ""}{item.name}</h3>
                           <span className="menu-product-price">
-                            {item.variants.length
+                            {comingSoon ? "Coming soon" : item.variants.length
                               ? `From ${formatCents(Math.min(...item.variants.map((variant) => variant.price_cents)))}`
                               : formatCents(item.base_price_cents)}
                           </span>
@@ -410,10 +415,10 @@ export function OrderMenuClient({
                         <Button
                           className="menu-customize-button"
                           disabled={item.sold_out || !available || !canCheckout}
-                          onClick={() => setSelected(item)}
+                          onClick={() => { setPrefilledChoice(undefined); setSelected(item); }}
                           type="button"
                         >
-                          {item.sold_out ? (
+                          {comingSoon ? "Coming soon" : item.sold_out ? (
                             "Sold out"
                           ) : !available ? (
                             "Unavailable now"
@@ -643,6 +648,7 @@ export function OrderMenuClient({
             )?.name || ""
           }
           initialLine={editingLine}
+          initialChoiceId={selected.id === initialItemId ? prefilledChoice : undefined}
           onAdd={(line) => {
             setCart(
               editingLine
@@ -657,10 +663,12 @@ export function OrderMenuClient({
               `${selected.name} ${editingLine ? "updated" : "added to your order"}`,
             );
             setEditingLine(null);
+            setPrefilledChoice(undefined);
             setSelected(null);
           }}
           onClose={() => {
             setEditingLine(null);
+            setPrefilledChoice(undefined);
             setSelected(null);
           }}
         />
@@ -674,6 +682,7 @@ function ItemDialog({
   category,
   orderingOpen,
   initialLine,
+  initialChoiceId,
   onAdd,
   onClose,
 }: {
@@ -681,6 +690,7 @@ function ItemDialog({
   category: string;
   orderingOpen: boolean;
   initialLine: CartLine | null;
+  initialChoiceId?: string;
   onAdd: (line: CartLine) => void;
   onClose: () => void;
 }) {
@@ -703,16 +713,18 @@ function ItemDialog({
   );
   const [selectedChoices, setSelectedChoices] = useState<
     Record<string, number>
-  >(() =>
-    initialLine
-      ? Object.fromEntries(
-          initialLine.modifiers.map((modifier) => [
-            modifier.choice_id,
-            modifier.quantity,
-          ]),
-        )
-      : includedSelection(item, variantId),
-  );
+  >(() => {
+    if (initialLine) return Object.fromEntries(
+      initialLine.modifiers.map((modifier) => [modifier.choice_id, modifier.quantity]),
+    );
+    const defaults = includedSelection(item, variantId);
+    if (!initialChoiceId) return defaults;
+    const group = getLimitedTimeFlavorGroup(item);
+    return {
+      ...defaults,
+      ...Object.fromEntries((group?.choices ?? []).map((choice) => [choice.id, Number(choice.id === initialChoiceId)])),
+    };
+  });
   const [quantity, setQuantity] = useState(initialLine?.quantity ?? 1);
   const [instructions, setInstructions] = useState(initialLine?.special_instructions ?? "");
   const [error, setError] = useState("");
@@ -750,6 +762,7 @@ function ItemDialog({
     );
 
   const sizeName = item.variants.find((variant) => variant.id === variantId)?.name ?? null;
+  const flavorGroup = getLimitedTimeFlavorGroup(item);
 
   function chooseSize(nextVariantId: string) {
     if (!initialLine) setSelectedChoices((current) => resizeIncludedSelection(item, current, variantId, nextVariantId));
@@ -935,6 +948,7 @@ function ItemDialog({
                       <label className="flex flex-1 items-center">
                         <input
                           checked={count > 0}
+                          disabled={group.id === flavorGroup?.id && count === 0 && group.choices.filter((option) => (selectedChoices[option.id] ?? 0) > 0).length >= group.max_select}
                           className="mr-3"
                           onChange={(event) =>
                             setSelectedChoices({
