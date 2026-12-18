@@ -75,8 +75,8 @@ function LimitedTimeCard({ item, flavor, orderingAvailable, timezone }: {
   const artwork = flavor ? flavorArtwork.get(flavor.name.toLowerCase()) : undefined;
   const href = `/menu?item=${item.id}${flavor ? `&flavor=${flavor.id}` : ""}`;
   return (
-    <article className="limited-time-card group">
-      <div className="limited-time-photo" style={artwork ? { "--limited-photo-tone": artwork.tone } as CSSProperties : undefined}>
+    <article className="limited-time-card group" style={artwork ? { "--limited-photo-tone": artwork.tone } as CSSProperties : undefined}>
+      <div className="limited-time-photo">
         {artwork ? (
           <div className="menu-photo">
             <Image alt={name} className="menu-photo-img" fill unoptimized sizes="(max-width: 600px) 44vw, (max-width: 900px) 44vw, 300px" src={artwork.path} />

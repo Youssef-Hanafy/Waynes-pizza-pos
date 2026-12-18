@@ -3278,16 +3278,16 @@
   min-height: 58px;
   gap: 18px;
   padding: 10px 20px;
-  background-color: #1b4933;
+  background-color: #ffcf5e;
   background-image:
-    linear-gradient(135deg, #ffcf5e24 25%, transparent 25% 50%, #ffcf5e24 50% 75%, transparent 75%),
-    linear-gradient(105deg, #17432e 0%, #24563c 35%, #a83429 66%, #98271f 100%);
+    linear-gradient(135deg, #d4422b20 25%, transparent 25% 50%, #d4422b20 50% 75%, transparent 75%),
+    linear-gradient(90deg, #df4831 0%, #ffc94b 12%, #ffdc75 50%, #ffc94b 88%, #df4831 100%);
   background-size: 80px 80px, 100% 100%;
-  border-block: 2px solid #f4c661;
-  color: #fff1c3;
+  border-block: 2px solid #a9251e;
+  color: #91291f;
   font-size: clamp(15px, 1.5vw, 20px);
 }
-.limited-time-banner:hover { background-color: #24563c; }
+.limited-time-banner:hover { background-color: #ffdc75; }
 .limited-time-banner > .limited-time-banner-callout {
   padding: 6px 10px;
   border: 2px solid #f4c661;
@@ -3308,7 +3308,7 @@
   color: #fff9ee;
   border: 0;
   border-radius: 999px;
-  background: #153e2b;
+  background: #a9251e;
   letter-spacing: 0;
   text-transform: none;
 }
@@ -3318,7 +3318,7 @@
   border-radius: 0;
   font-size: 25px;
   line-height: 1;
-  color: #ffd778;
+  color: #a9251e;
 }
 .limited-time-banner:hover .limited-time-banner-action svg { transform: translateX(3px); transition: transform .18s ease; }
 .limited-time-nav-link {
@@ -3396,6 +3396,27 @@
   .limited-time-photo .menu-photo-img, .limited-time-photo .menu-photo-contained .menu-photo-img { padding: 7%; }
   .limited-time-section { scroll-margin-top: 145px; }
 }
+/* Each featured food card borrows its halo from its own artwork. */
+.limited-time-card {
+  --limited-photo-tone: #5b295c;
+  border-color: color-mix(in srgb, var(--limited-photo-tone) 52%, #fff);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--limited-photo-tone) 40%, transparent),
+    0 0 16px 2px color-mix(in srgb, var(--limited-photo-tone) 30%, transparent),
+    0 6px 12px #163c2b0b;
+  transition: box-shadow .2s ease;
+}
+.limited-time-card:hover,
+.limited-time-card:focus-within {
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--limited-photo-tone) 65%, transparent),
+    0 0 20px 3px color-mix(in srgb, var(--limited-photo-tone) 43%, transparent),
+    0 6px 12px #163c2b0b;
+}
+@media (prefers-reduced-motion: reduce) {
+  .limited-time-card { transition: none; }
+}
+
 /* A warm halo gives each promotional element a lit marquee edge. */
 .limited-time-nav-link {
   box-shadow: 2px 3px 0 #a9251e, 0 0 0 2px #ffe8a6, 0 0 15px 3px #f5aa3299;
