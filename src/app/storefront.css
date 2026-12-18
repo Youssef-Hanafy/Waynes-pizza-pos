@@ -3392,6 +3392,26 @@
   .limited-time-photo .menu-photo-img, .limited-time-photo .menu-photo-contained .menu-photo-img { padding: 7%; }
   .limited-time-section { scroll-margin-top: 145px; }
 }
+/* A warm halo gives each promotional element a lit marquee edge. */
+.limited-time-nav-link {
+  box-shadow: 2px 3px 0 #a9251e, 0 0 0 2px #ffe8a6, 0 0 15px 3px #f5aa3299;
+}
+.limited-time-nav-link:hover,
+.limited-time-nav-link:focus-visible {
+  box-shadow: 2px 5px 0 #a9251e, 0 0 0 3px #fff2bc, 0 0 22px 5px #ffb72caa;
+}
+.limited-time-banner {
+  position: relative;
+  z-index: 2;
+  box-shadow: 0 0 15px 3px #ffbd4299, inset 0 0 10px #fff6c580;
+}
+.limited-time-banner > .limited-time-banner-callout {
+  box-shadow: 2px 2px 0 #8f281e, 0 0 12px 2px #fff3c1ba;
+}
+.limited-time-banner > .limited-time-banner-action {
+  box-shadow: 0 0 0 1px #fff4ca, 0 0 13px 2px #fff4caa6;
+}
+
 /* Short, staggered bursts call attention to the promotion without shifting the layout. */
 @keyframes limited-ticket-pop {
   0%, 25%, 100% { transform: rotate(-3deg) scale(1); background-position: 100% 0; }
@@ -3414,16 +3434,24 @@
 @keyframes limited-banner-stripes {
   to { background-position: 80px 0; }
 }
+@keyframes limited-banner-glow {
+  0%, 32%, 100% { box-shadow: 0 0 15px 3px #ffbd4299, inset 0 0 10px #fff6c580; }
+  12% { box-shadow: 0 0 24px 5px #ffc34bd9, inset 0 0 18px #fff6c5b3; }
+}
+@keyframes limited-ticket-glow {
+  0%, 25%, 100% { box-shadow: 2px 3px 0 #a9251e, 0 0 0 2px #ffe8a6, 0 0 15px 3px #f5aa3299; }
+  8%, 16% { box-shadow: 2px 3px 0 #a9251e, 0 0 0 3px #fff2bc, 0 0 22px 5px #ffb72cbb; }
+}
 @keyframes limited-action-pulse {
-  0%, 32%, 100% { transform: scale(1); }
-  12%, 22% { transform: scale(1.08); }
+  0%, 32%, 100% { transform: scale(1); box-shadow: 0 0 0 1px #fff4ca, 0 0 13px 2px #fff4caa6; }
+  12%, 22% { transform: scale(1.08); box-shadow: 0 0 0 2px #fff8dc, 0 0 20px 4px #fff5d2d9; }
   17% { transform: scale(1); }
 }
 @media (prefers-reduced-motion: no-preference) {
   .limited-time-nav-link {
     background-image: linear-gradient(105deg, transparent 30%, #fff6ce99 50%, transparent 70%);
     background-size: 240% 100%;
-    animation: limited-ticket-pop 5.5s ease-in-out infinite;
+    animation: limited-ticket-pop 5.5s ease-in-out infinite, limited-ticket-glow 5.5s ease-in-out infinite;
   }
   .limited-time-nav-link:hover,
   .limited-time-nav-link:focus-visible {
@@ -3433,7 +3461,7 @@
   .limited-time-banner {
     background-image: linear-gradient(135deg, #ffcf5e 25%, #ffd66e 25% 50%, #ffcf5e 50% 75%, #ffd66e 75%);
     background-size: 80px 80px;
-    animation: limited-banner-stripes 5s linear infinite;
+    animation: limited-banner-stripes 5s linear infinite, limited-banner-glow 5.5s ease-in-out infinite;
   }
   .limited-time-banner > .limited-time-banner-callout {
     animation: limited-drop-stamp 5.5s ease-in-out .35s infinite;
