@@ -7,6 +7,7 @@ import { getStorefront } from "@/lib/content/queries";
 import { brandNames } from "@/lib/content/schemas";
 import "./globals.css";
 import "./storefront.css";
+import "./wayne-storefront.css";
 
 /** Inter carries the reading; Archivo — a variable face, so font-black is a real 900 — carries the headings. */
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
@@ -31,7 +32,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   return (
     <html className={`${inter.variable} ${archivo.variable}`} lang="en">
       <head><meta name="wayne-build" content={currentRelease().build} /><meta name="wayne-built-at" content={currentRelease().builtAt} /></head>
-      <body className="font-sans antialiased" style={theme}><StorefrontBrandProvider brand={{ ...brandNames(settings), services, city: settings.city, state: settings.state }}>{children}</StorefrontBrandProvider><StaffKeyboard /></body>
+      <body className="font-sans antialiased" data-wayne-site={workspace?.workspace_slug === "waynes-pizza" ? "true" : undefined} style={theme}><StorefrontBrandProvider brand={{ ...brandNames(settings), services, city: settings.city, state: settings.state }}>{children}</StorefrontBrandProvider><StaffKeyboard /></body>
     </html>
   );
 }

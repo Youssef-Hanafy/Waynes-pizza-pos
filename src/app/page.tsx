@@ -107,7 +107,7 @@ export default async function HomePage() {
   };
 
   return (
-    <div className="storefront">
+    <div className="storefront wayne-homepage">
       <SiteHeader settings={settings} />
       <main id="main-content">
         {limitedTime && <LimitedTimeBanner orderable={orderingAvailable && limitedTime.items.some((item) => !item.sold_out)} />}

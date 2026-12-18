@@ -1,0 +1,300 @@
+/* Wayne's storefront palette and drifting pizza-shop artwork. Scoped to the
+   Wayne's public storefront, so the shared POS and other stores keep their UI. */
+body[data-wayne-site] .storefront {
+  --wayne-decor-light: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22280%22%20height%3D%22210%22%20viewBox%3D%220%200%20280%20210%22%3E%3Cg%20opacity%3D%22.115%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke-width%3D%221.8%22%3E%3Cg%20stroke%3D%22%23a82b23%22%20transform%3D%22translate%2824%2029%29%20rotate%28-17%2012%2012%29%20scale%281.25%29%22%3E%3Cpath%20d%3D%22M3%205c6-4%2012-4%2018%200L12%2022%203%205ZM5%208c5-3%209-3%2014%200M9%2011h.01M14%2010h.01M12%2015h.01%22%2F%3E%3C%2Fg%3E%3Cg%20stroke%3D%22%23245139%22%20transform%3D%22translate%28239%2027%29%20rotate%2812%2012%2012%29%20scale%28.8%29%22%3E%3Cpath%20d%3D%22M3%205c6-4%2012-4%2018%200L12%2022%203%205ZM5%208c5-3%209-3%2014%200M9%2011h.01M14%2010h.01M12%2015h.01%22%2F%3E%3C%2Fg%3E%3Cg%20stroke%3D%22%23245139%22%20transform%3D%22translate%2885%20168%29%20rotate%28-15%2012%2012%29%20scale%28.85%29%22%3E%3Cpath%20d%3D%22M3%205c6-4%2012-4%2018%200L12%2022%203%205ZM5%208c5-3%209-3%2014%200M9%2011h.01M14%2010h.01M12%2015h.01%22%2F%3E%3C%2Fg%3E%3Cg%20fill%3D%22%239f362b%22%20stroke%3D%22none%22%20font-family%3D%22Georgia%2Cserif%22%20font-style%3D%22italic%22%20font-weight%3D%22700%22%20font-size%3D%2222%22%3E%3Ctext%20x%3D%22105%22%20y%3D%2282%22%20transform%3D%22rotate%28-11%20105%2082%29%22%3EWayne%E2%80%99s%3C%2Ftext%3E%3Ctext%20x%3D%224%22%20y%3D%22131%22%20font-size%3D%2216%22%20transform%3D%22rotate%288%204%20131%29%22%3EWayne%E2%80%99s%3C%2Ftext%3E%3C%2Fg%3E%3Cg%20stroke%3D%22%23a82b23%22%3E%3Cpath%20d%3D%22M90%2018v8m-4-4h8M230%20108v8m-4-4h8M130%20146v8m-4-4h8%22%2F%3E%3C%2Fg%3E%3C%2Fg%3E%3Cg%20opacity%3D%22.40%22%20transform%3D%22translate%28181%20132%29%20rotate%2819%2012%2012%29%20scale%281.15%29%22%3E%3Cpath%20d%3D%22M3%205c6-4%2012-4%2018%200L12%2022Z%22%20fill%3D%22%23ffda7b%22%20stroke%3D%22%23b44b2c%22%20stroke-width%3D%221.2%22%20stroke-linejoin%3D%22round%22%2F%3E%3Cpath%20d%3D%22M3%205c6-4%2012-4%2018%200L19.6%208c-5-3-10-3-15.2%200Z%22%20fill%3D%22%23d69438%22%2F%3E%3Cg%20fill%3D%22%23ba2e26%22%3E%3Ccircle%20cx%3D%228.7%22%20cy%3D%2210.7%22%20r%3D%221.65%22%2F%3E%3Ccircle%20cx%3D%2215.3%22%20cy%3D%2211.7%22%20r%3D%221.55%22%2F%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2216.6%22%20r%3D%221.4%22%2F%3E%3C%2Fg%3E%3C%2Fg%3E%3C%2Fsvg%3E");
+  --wayne-decor-gold: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22280%22%20height%3D%22210%22%20viewBox%3D%220%200%20280%20210%22%3E%3Cg%20opacity%3D%22.19%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke-width%3D%221.8%22%3E%3Cg%20stroke%3D%22%23b33328%22%20transform%3D%22translate%2824%2029%29%20rotate%28-17%2012%2012%29%20scale%281.25%29%22%3E%3Cpath%20d%3D%22M3%205c6-4%2012-4%2018%200L12%2022%203%205ZM5%208c5-3%209-3%2014%200M9%2011h.01M14%2010h.01M12%2015h.01%22%2F%3E%3C%2Fg%3E%3Cg%20stroke%3D%22%23245139%22%20transform%3D%22translate%28239%2027%29%20rotate%2812%2012%2012%29%20scale%28.8%29%22%3E%3Cpath%20d%3D%22M3%205c6-4%2012-4%2018%200L12%2022%203%205ZM5%208c5-3%209-3%2014%200M9%2011h.01M14%2010h.01M12%2015h.01%22%2F%3E%3C%2Fg%3E%3Cg%20stroke%3D%22%23245139%22%20transform%3D%22translate%2885%20168%29%20rotate%28-15%2012%2012%29%20scale%28.85%29%22%3E%3Cpath%20d%3D%22M3%205c6-4%2012-4%2018%200L12%2022%203%205ZM5%208c5-3%209-3%2014%200M9%2011h.01M14%2010h.01M12%2015h.01%22%2F%3E%3C%2Fg%3E%3Cg%20fill%3D%22%23ad372b%22%20stroke%3D%22none%22%20font-family%3D%22Georgia%2Cserif%22%20font-style%3D%22italic%22%20font-weight%3D%22700%22%20font-size%3D%2222%22%3E%3Ctext%20x%3D%22105%22%20y%3D%2282%22%20transform%3D%22rotate%28-11%20105%2082%29%22%3EWayne%E2%80%99s%3C%2Ftext%3E%3Ctext%20x%3D%224%22%20y%3D%22131%22%20font-size%3D%2216%22%20transform%3D%22rotate%288%204%20131%29%22%3EWayne%E2%80%99s%3C%2Ftext%3E%3C%2Fg%3E%3Cg%20stroke%3D%22%23b33328%22%3E%3Cpath%20d%3D%22M90%2018v8m-4-4h8M230%20108v8m-4-4h8M130%20146v8m-4-4h8%22%2F%3E%3C%2Fg%3E%3C%2Fg%3E%3Cg%20opacity%3D%22.48%22%20transform%3D%22translate%28181%20132%29%20rotate%2819%2012%2012%29%20scale%281.15%29%22%3E%3Cpath%20d%3D%22M3%205c6-4%2012-4%2018%200L12%2022Z%22%20fill%3D%22%23ffda7b%22%20stroke%3D%22%23b44b2c%22%20stroke-width%3D%221.2%22%20stroke-linejoin%3D%22round%22%2F%3E%3Cpath%20d%3D%22M3%205c6-4%2012-4%2018%200L19.6%208c-5-3-10-3-15.2%200Z%22%20fill%3D%22%23d69438%22%2F%3E%3Cg%20fill%3D%22%23ba2e26%22%3E%3Ccircle%20cx%3D%228.7%22%20cy%3D%2210.7%22%20r%3D%221.65%22%2F%3E%3Ccircle%20cx%3D%2215.3%22%20cy%3D%2211.7%22%20r%3D%221.55%22%2F%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2216.6%22%20r%3D%221.4%22%2F%3E%3C%2Fg%3E%3C%2Fg%3E%3C%2Fsvg%3E");
+  --wayne-decor-dark: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22280%22%20height%3D%22210%22%20viewBox%3D%220%200%20280%20210%22%3E%3Cg%20opacity%3D%22.18%22%20fill%3D%22none%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20stroke-width%3D%221.8%22%3E%3Cg%20stroke%3D%22%23ffd371%22%20transform%3D%22translate%2824%2029%29%20rotate%28-17%2012%2012%29%20scale%281.25%29%22%3E%3Cpath%20d%3D%22M3%205c6-4%2012-4%2018%200L12%2022%203%205ZM5%208c5-3%209-3%2014%200M9%2011h.01M14%2010h.01M12%2015h.01%22%2F%3E%3C%2Fg%3E%3Cg%20stroke%3D%22%23fff2ce%22%20transform%3D%22translate%28239%2027%29%20rotate%2812%2012%2012%29%20scale%28.8%29%22%3E%3Cpath%20d%3D%22M3%205c6-4%2012-4%2018%200L12%2022%203%205ZM5%208c5-3%209-3%2014%200M9%2011h.01M14%2010h.01M12%2015h.01%22%2F%3E%3C%2Fg%3E%3Cg%20stroke%3D%22%23fff2ce%22%20transform%3D%22translate%2885%20168%29%20rotate%28-15%2012%2012%29%20scale%28.85%29%22%3E%3Cpath%20d%3D%22M3%205c6-4%2012-4%2018%200L12%2022%203%205ZM5%208c5-3%209-3%2014%200M9%2011h.01M14%2010h.01M12%2015h.01%22%2F%3E%3C%2Fg%3E%3Cg%20fill%3D%22%23ffd371%22%20stroke%3D%22none%22%20font-family%3D%22Georgia%2Cserif%22%20font-style%3D%22italic%22%20font-weight%3D%22700%22%20font-size%3D%2222%22%3E%3Ctext%20x%3D%22105%22%20y%3D%2282%22%20transform%3D%22rotate%28-11%20105%2082%29%22%3EWayne%E2%80%99s%3C%2Ftext%3E%3Ctext%20x%3D%224%22%20y%3D%22131%22%20font-size%3D%2216%22%20transform%3D%22rotate%288%204%20131%29%22%3EWayne%E2%80%99s%3C%2Ftext%3E%3C%2Fg%3E%3Cg%20stroke%3D%22%23ffd371%22%3E%3Cpath%20d%3D%22M90%2018v8m-4-4h8M230%20108v8m-4-4h8M130%20146v8m-4-4h8%22%2F%3E%3C%2Fg%3E%3C%2Fg%3E%3Cg%20opacity%3D%22.55%22%20transform%3D%22translate%28181%20132%29%20rotate%2819%2012%2012%29%20scale%281.15%29%22%3E%3Cpath%20d%3D%22M3%205c6-4%2012-4%2018%200L12%2022Z%22%20fill%3D%22%23ffda7b%22%20stroke%3D%22%23b44b2c%22%20stroke-width%3D%221.2%22%20stroke-linejoin%3D%22round%22%2F%3E%3Cpath%20d%3D%22M3%205c6-4%2012-4%2018%200L19.6%208c-5-3-10-3-15.2%200Z%22%20fill%3D%22%23d69438%22%2F%3E%3Cg%20fill%3D%22%23ba2e26%22%3E%3Ccircle%20cx%3D%228.7%22%20cy%3D%2210.7%22%20r%3D%221.65%22%2F%3E%3Ccircle%20cx%3D%2215.3%22%20cy%3D%2211.7%22%20r%3D%221.55%22%2F%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2216.6%22%20r%3D%221.4%22%2F%3E%3C%2Fg%3E%3C%2Fg%3E%3C%2Fsvg%3E");
+  --wayne-site-red: #a52b24;
+  --wayne-site-green: #173f2d;
+  --wayne-site-gold: #f5c35e;
+  background-color: #fff2d9;
+  background-image: var(--wayne-decor-light);
+}
+
+body[data-wayne-site] .storefront .site-header {
+  background-color: #fff6e7f7;
+  border-bottom: 2px solid #e8b852;
+}
+
+/* Retain the shop's original hero photo and make the existing stamp feel like
+   an illuminated vintage pizza-shop sign. */
+body[data-wayne-site] .storefront .pizza-hero {
+  background-color: #a52b24;
+}
+body[data-wayne-site] .storefront .pizza-hero::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: var(--wayne-decor-dark);
+  background-size: 280px 210px;
+  opacity: .6;
+}
+body[data-wayne-site] .storefront .hero-stamp {
+  background: radial-gradient(ellipse at center, #82251fc9 15%, #591d1cb0 100%);
+  border-color: #f7cc76;
+  outline-color: #f7cc76;
+  box-shadow: 0 0 0 4px #ecc47633, 0 0 26px #ffd16d66;
+  color: #ffe7b3;
+}
+body[data-wayne-site] .storefront .hero-copy h1 > span {
+  text-shadow: 0 2px 16px #f6c35e38;
+}
+body[data-wayne-site] .storefront .hero-actions .order-button {
+  box-shadow: 0 0 18px #ffd27870, 0 4px 0 #8b241d;
+}
+body[data-wayne-site] .storefront .order-start {
+  border: 2px solid #eebd58;
+  background: #fff4db;
+  box-shadow: 0 7px 0 #a5262340, 0 10px 24px #c58b4240;
+}
+body[data-wayne-site] .storefront .order-start-icon {
+  background: #f9cc72;
+  border: 1px solid #d5a04b;
+  color: #92241e;
+}
+body[data-wayne-site] .storefront .fulfillment-card.pickup {
+  background: #ffdd8f;
+  border-color: #ca9238;
+  color: #70251d;
+}
+body[data-wayne-site] .storefront .fulfillment-card.pickup:hover {
+  background: #ffd271;
+}
+body[data-wayne-site] .storefront .fulfillment-card.delivery {
+  background: #286448;
+  border-color: #173f2d;
+  box-shadow: 0 3px 0 #153d2b;
+}
+body[data-wayne-site] .storefront .fulfillment-card.delivery:hover {
+  background: #1b4e36;
+}
+
+/* Full color panels frame existing homepage sections, without hiding or
+   rearranging their content. The gold line ties them back to the promotion. */
+body[data-wayne-site] .wayne-homepage #current-specials,
+body[data-wayne-site] .wayne-homepage .category-section {
+  margin-block: 36px;
+  padding: clamp(19px, 3vw, 40px);
+  border-radius: 20px;
+  border: 2px solid #efc565;
+  color: #fff5df;
+  box-shadow: 0 6px 0 #d4a34855;
+  background-size: 280px 210px, 100% 100%;
+}
+body[data-wayne-site] .wayne-homepage #current-specials {
+  background-image: var(--wayne-decor-dark), linear-gradient(135deg, #b5342c, #89241e);
+}
+body[data-wayne-site] .wayne-homepage .category-section {
+  background-image: var(--wayne-decor-dark), linear-gradient(135deg, #245b3e, #153d2b);
+}
+body[data-wayne-site] .wayne-homepage #current-specials .section-heading h2,
+body[data-wayne-site] .wayne-homepage .category-section .section-heading h2 {
+  color: #fff5df;
+}
+body[data-wayne-site] .wayne-homepage .category-section .eyebrow,
+body[data-wayne-site] .wayne-homepage .category-section .section-heading .text-link {
+  color: #ffda8c;
+}
+body[data-wayne-site] .wayne-homepage #current-specials article {
+  background-color: #fff4db;
+  color: #233e2e;
+  box-shadow: 0 4px 0 #71221c;
+  border-color: #f2be55;
+}
+body[data-wayne-site] .wayne-homepage .category-tile {
+  background: #ffdb83;
+  color: #72251d;
+  border: 2px solid #f5c461;
+  box-shadow: 0 4px 0 #0e3021;
+}
+body[data-wayne-site] .wayne-homepage .category-tile:nth-child(even) {
+  background: #a82d24;
+  color: #fff4df;
+}
+body[data-wayne-site] .wayne-homepage .category-tile > span {
+  color: inherit;
+  font-weight: 850;
+}
+body[data-wayne-site] .wayne-homepage .category-tile:nth-child(even) > span svg {
+  color: #ffdd90;
+}
+body[data-wayne-site] .wayne-homepage .category-tile > span svg {
+  color: currentColor;
+}
+
+/* Yellow and red on the favorites board, then green and gold for rewards. */
+body[data-wayne-site] .wayne-homepage .favorites-section {
+  background-image: var(--wayne-decor-gold), linear-gradient(145deg, #ffda85, #f8c65f);
+  background-size: 280px 210px, 100% 100%;
+  border-block: 3px solid #ac2e25;
+  padding-block: 46px;
+}
+body[data-wayne-site] .wayne-homepage .favorite-card {
+  background: #fff4db;
+  border: 2px solid #c94536;
+  box-shadow: 0 4px 0 #af352b;
+}
+body[data-wayne-site] .wayne-homepage .favorite-card:nth-child(even) {
+  border-color: #246346;
+  box-shadow: 0 4px 0 #246346;
+}
+body[data-wayne-site] .wayne-homepage .favorite-card:hover {
+  box-shadow: 0 7px 0 #a5262360, 0 9px 20px #a5262340;
+}
+body[data-wayne-site] .wayne-homepage .food-tag {
+  background: #ffdb83;
+  color: #92241e;
+  font-weight: 900;
+  border: 1px solid #a52b24;
+  box-shadow: 2px 2px 0 #a52b24;
+}
+body[data-wayne-site] .wayne-homepage .favorite-bottom strong {
+  color: #9b2520;
+}
+body[data-wayne-site] .storefront #rewards {
+  background-image: var(--wayne-decor-dark), linear-gradient(150deg, #276044, #143c29);
+  background-size: 280px 210px, 100% 100%;
+  border: 2px solid #efc565;
+  box-shadow: 0 5px 0 #ce9b4b55;
+}
+body[data-wayne-site] .storefront #rewards > div:last-child {
+  border: 2px solid #ffc96a;
+  box-shadow: 8px 9px 0 #a52623, 0 0 20px #ffc96a50;
+}
+body[data-wayne-site] .storefront #rewards button {
+  border: 1px solid #fbd487;
+  box-shadow: 0 3px 0 #a52623;
+}
+
+/* Story, sides, hours and FAQ keep their existing text and actions. */
+body[data-wayne-site] .wayne-homepage .more-card {
+  border: 2px solid #f1c15b;
+  box-shadow: 0 5px 0 #a52b2440;
+}
+body[data-wayne-site] .wayne-homepage .story-art {
+  color: #ffe3a4;
+  background-image: var(--wayne-decor-dark), linear-gradient(145deg, #c43a2d, #982920);
+  background-size: 280px 210px, 100% 100%;
+  border: 2px solid #edbd58;
+  box-shadow: 0 5px 0 #cc9a4b55;
+}
+body[data-wayne-site] .wayne-homepage .story-art > .eyebrow {
+  color: #ffe7b1;
+}
+body[data-wayne-site] .wayne-homepage .story-art-bottom {
+  color: #fff1cd;
+  background: #1b4932;
+  border-top: 2px solid #f4c45f;
+}
+body[data-wayne-site] .wayne-homepage .story-copy h2 em {
+  color: #a32e25;
+}
+body[data-wayne-site] .wayne-homepage .visit-section {
+  margin-block: 0 30px;
+  padding: clamp(22px, 4vw, 48px);
+  border: 2px solid #dca74c;
+  border-radius: 18px;
+  background-image: var(--wayne-decor-gold), linear-gradient(135deg, #ffe5a9, #ffd57e);
+  background-size: 280px 210px, 100% 100%;
+}
+body[data-wayne-site] .wayne-homepage .visit-hours {
+  border-left-color: #c49342;
+}
+body[data-wayne-site] .wayne-homepage .faq-section details {
+  margin-bottom: 9px;
+  padding: 15px 18px;
+  border: 1px solid #e0bd78;
+  border-left: 4px solid #a52b24;
+  border-radius: 8px;
+  background: #fff6e4;
+}
+body[data-wayne-site] .storefront .site-footer {
+  background-image: var(--wayne-decor-dark), linear-gradient(145deg, #22553b, #153b29);
+  background-size: 280px 210px, 100% 100%;
+}
+body[data-wayne-site] .storefront .checker-strip {
+  background: repeating-conic-gradient(#edbd58 0 25%, #a52b24 0 50%) 0 0 / 24px 24px;
+  border-bottom: 1px solid #edbd58;
+}
+
+/* The same playful colors follow customers onto the ordering menu. Product
+   controls retain their normal states and hit areas. */
+body[data-wayne-site] .storefront .menu-intro {
+  background-image: var(--wayne-decor-dark), linear-gradient(110deg, #a52b24, #85231e);
+  background-size: 280px 210px, 100% 100%;
+  color: #fff1d6;
+  border-bottom: 4px solid #f0c363;
+}
+body[data-wayne-site] .storefront .menu-intro .eyebrow,
+body[data-wayne-site] .storefront .menu-intro p:not(.eyebrow),
+body[data-wayne-site] .storefront .menu-intro-note {
+  color: #ffe1a1;
+}
+body[data-wayne-site] .storefront .menu-intro-note {
+  border: 1px dashed #ffcf6c;
+  border-radius: 8px;
+  background: #7e241fb8;
+}
+body[data-wayne-site] .storefront .menu-category-card,
+body[data-wayne-site] .storefront .menu-product,
+body[data-wayne-site] .storefront .order-cart {
+  background-color: #fff5df;
+  border-color: #dfb46a;
+}
+body[data-wayne-site] .storefront .menu-category-card[aria-pressed="true"] {
+  border-color: #a52b24;
+  box-shadow: 0 0 0 2px #a52b2460, 0 0 12px #f2bd5c80;
+}
+body[data-wayne-site] .storefront .menu-category-nav button[aria-pressed="true"] {
+  background-color: #a52b24;
+  border-color: #a52b24;
+  color: #fff3d7;
+}
+body[data-wayne-site] .storefront .order-cart {
+  border-top-color: #a52b24;
+}
+body[data-wayne-site] .storefront .offers-page-layout article {
+  background-color: #fff4db;
+  border-color: #e5b75b;
+  box-shadow: 0 4px 0 #bd3a2d35;
+}
+
+/* Pizza slices and Wayne's wordmarks drift gently behind the content.
+   No layout shifts; the motion setting applies to all decorative artwork. */
+@keyframes wayne-pizza-float {
+  0%, 100% { background-position: 0 0, 0 0; }
+  50% { background-position: 12px -20px, 0 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  body[data-wayne-site] .wayne-homepage #current-specials,
+  body[data-wayne-site] .wayne-homepage .category-section,
+  body[data-wayne-site] .wayne-homepage .favorites-section,
+  body[data-wayne-site] .wayne-homepage .story-art,
+  body[data-wayne-site] .storefront .pizza-hero::after,
+  body[data-wayne-site] .storefront #rewards,
+  body[data-wayne-site] .storefront .menu-intro {
+    animation: wayne-pizza-float 12s ease-in-out infinite;
+  }
+}
+@media (max-width: 700px) {
+  body[data-wayne-site] .storefront .hero-photograph {
+    height: 70%;
+    width: 100%;
+  }
+  body[data-wayne-site] .storefront .hero-shade {
+    background: linear-gradient(180deg, #8c241f 0%, #9b261eea 38%, #9b261e99 72%, #7d161447 100%);
+  }
+  body[data-wayne-site] .storefront .hero-content {
+    min-height: 415px;
+  }
+  body[data-wayne-site] .wayne-homepage #current-specials,
+  body[data-wayne-site] .wayne-homepage .category-section {
+    padding: 20px 13px;
+    margin-block: 26px;
+  }
+  body[data-wayne-site] .wayne-homepage .visit-section {
+    padding: 24px 18px;
+  }
+}
