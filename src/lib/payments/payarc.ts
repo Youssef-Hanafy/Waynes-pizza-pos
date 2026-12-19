@@ -46,6 +46,25 @@ export function payarcDeclineReason(body: unknown) {
   return null;
 }
 
+/** Diagnostic fields from the tip-only response; omit payment/card/customer objects. */
+function tipResponseDetails(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object") return {};
+  const body = value as Record<string, unknown>;
+  const fields: Record<string, unknown> = {};
+  for (const key of ["code", "error_code", "failure_code", "status", "success", "message", "failure_message", "error_description", "amount", "amount_captured", "tip_amount", "captured"]) {
+    const field = body[key];
+    if (typeof field === "boolean" || typeof field === "number") fields[key] = field;
+    if (typeof field === "string") fields[key] = field.slice(0, 500)
+      .replace(/(?:\d[ -]?){7,}/g, "[redacted]")
+      .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[redacted]")
+      .replace(/\b(?:bearer|token|cvv|cvc|password|secret|authorization)\s*[:=]?\s*[^\s,;.]+/gi, "[redacted]");
+  }
+  if (body.error && typeof body.error === "object") fields.error = tipResponseDetails(body.error);
+  if (typeof body.error === "string") fields.error = tipResponseDetails({ message: body.error }).message;
+  if (body.data && typeof body.data === "object") fields.data = tipResponseDetails(body.data);
+  return fields;
+}
+
 /**
  * Payarc answers a refused card with a 4xx error and creates no charge. Those
  * answers are final: the attempt is failed so the order is never left frozen.
@@ -71,7 +90,7 @@ function mapRefund(refund: PayarcRefund): ProviderRefund {
 }
 
 export function createPayarcProvider(config: { apiToken: string; environment: "sandbox" | "production" }): PaymentProvider {
-  async function call<T>(path: string, method: "GET" | "POST" = "GET", body?: Record<string, unknown>, key?: string, responseOptional = false, timeout = 20_000): Promise<T> {
+  async function call<T>(path: string, method: "GET" | "POST" = "GET", body?: Record<string, unknown>, key?: string, responseOptional = false, timeout = 20_000, onResponse?: (details: Record<string, unknown>) => Promise<void>): Promise<T> {
     let response: Response;
     try {
       response = await fetch(`${payarcApiBase(config.environment)}${path}`, {
@@ -80,6 +99,10 @@ export function createPayarcProvider(config: { apiToken: string; environment: "s
       });
     } catch { throw new PaymentProviderError("Payarc did not answer. Check this payment before charging again.", "NETWORK", true); }
     const data: unknown = await response.json().catch(() => null);
+    if (onResponse) {
+      // Persist processor status and only structured, non-sensitive diagnostics.
+      await onResponse({ http_status: response.status, request_id: response.headers.get("x-request-id"), response: tipResponseDetails(data), reason: payarcDeclineReason(data) });
+    }
     if (!response.ok) {
       // Do not expose processor payloads: they may echo sensitive payment input.
       throw Object.assign(new PaymentProviderError(response.status === 422 ? "Payarc rejected the request. Review the transaction in Payarc before trying another payment." : "Payarc could not complete the request. Check the payment before trying again.", `PAYARC_HTTP_${response.status}`, true),
@@ -89,7 +112,7 @@ export function createPayarcProvider(config: { apiToken: string; environment: "s
     if (!data || typeof data !== "object" || !("data" in data)) throw new PaymentProviderError("Payarc returned an incomplete response. Check the transaction before retrying.", "INVALID_RESPONSE", true);
     return (data as { data: T }).data;
   }
-  const readCharge = (id: string) => call<PayarcCharge>(`/charges/${encodeURIComponent(id)}`);
+  const readCharge = (id: string, timeout?: number) => call<PayarcCharge>(`/charges/${encodeURIComponent(id)}`, "GET", undefined, undefined, false, timeout);
   const unsupported = async (): Promise<never> => { throw new PaymentProviderError("This operation is not enabled for Payarc. Collect the tip before charging; card readers will be configured separately.", "UNSUPPORTED_OPERATION"); };
   return {
     code: "payarc",
@@ -135,10 +158,10 @@ export function createPayarcProvider(config: { apiToken: string; environment: "s
     createCardPresentPayment: unsupported, getCardPresentPayment: unsupported, cancelCardPresentPayment: unsupported,
     // Delayed capture and post-payment tips stay disabled until merchant eligibility is confirmed.
     capturePayment: unsupported,
-    async adjustTip(id, { tipCents, idempotencyKey }) {
+    async adjustTip(id, { tipCents, idempotencyKey, onResponse }) {
       if (!Number.isSafeInteger(tipCents) || tipCents <= 0) throw new PaymentProviderError("The Payarc tip must be a positive amount in cents.", "INVALID_TIP");
-      await call<unknown>(`/charges/${encodeURIComponent(id)}/tip_adjustment`, "POST", { tip: tipCents }, idempotencyKey, true);
-      const charge = await readCharge(id);
+      await call<unknown>(`/charges/${encodeURIComponent(id)}/tip_adjustment`, "POST", { tip: tipCents }, idempotencyKey, true, 8_000, onResponse);
+      const charge = await readCharge(id, 7_000);
       if (charge.id !== id) throw new PaymentProviderError("Payarc returned a different charge identity.", "PAYMENT_IDENTITY", true);
       return mapPayarcCharge(charge);
     },
@@ -161,8 +184,8 @@ export function createPayarcProvider(config: { apiToken: string; environment: "s
       if (found.charge_id !== providerPaymentId || cents(found.refund_amount) !== amountCents) throw new PaymentProviderError("The refund identity needs review.", "REFUND_IDENTITY", true);
       return mapRefund(found);
     },
-    async getPaymentStatus(id) {
-      const charge = await readCharge(id);
+    async getPaymentStatus(id, options) {
+      const charge = await readCharge(id, options?.timeoutMs);
       if (charge.id !== id) throw new PaymentProviderError("Payarc returned a different charge identity.", "PAYMENT_IDENTITY", true);
       return mapPayarcCharge(charge);
     },

@@ -87,10 +87,30 @@ export function TipsScreen({ embedded = false }: { embedded?: boolean }) {
   useVisiblePolling(load, 120_000);
 
   const here = useMemo(() => cards.filter((card) => !card.with_driver && card.fulfillment_type !== "delivery"), [cards]);
-  const entered = here.map((card) => ({ card, cents: parseTipInput(tips[card.order_id] ?? "") }));
+  const entered = here.filter((card) => !card.payarc_tip_recovery).map((card) => ({ card, cents: parseTipInput(tips[card.order_id] ?? "") }));
   const invalid = entered.filter((line) => line.cents === null);
   const tooBig = entered.filter((line) => line.cents !== null && line.cents > tipRoom(line.card));
   const tipTotal = entered.reduce((sum, line) => sum + (line.cents ?? 0), 0);
+
+  async function payarcTipAction(card: HeldCard, action: "retry" | "skip") {
+    const recovery = card.payarc_tip_recovery;
+    if (!recovery || busy) return;
+    if (action === "skip" && !window.confirm(`Skip the ${formatCents(recovery.amount_cents)} extra tip on #${ticketNumber(card)}? The request will remain in payment recovery.`)) return;
+    setBusy(true); setNotice(null);
+    try {
+      const response = await fetch("/api/pos/delivery/payarc-tip", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ operation_id: recovery.id, action }), signal: AbortSignal.timeout(30_000),
+      });
+      const body = await response.json() as { state?: string; error?: string };
+      if (!response.ok) throw new Error(body.error ?? "The tip could not be checked.");
+      if (body.state === "skipped" || body.state === "succeeded") {
+        clearTipDrafts([card.order_id]);
+        setNotice({ tone: "ok", text: body.state === "skipped" ? "Tip skipped and saved for recovery." : "Tip confirmed." });
+      } else setNotice({ tone: "warn", text: "Payarc has not confirmed the tip. Skip to continue processing other cards." });
+    } catch (cause) { setNotice({ tone: "warn", text: cause instanceof Error ? cause.message : "The tip could not be checked." }); }
+    finally { setBusy(false); void load(); }
+  }
 
   async function charge(lines: { card: HeldCard; cents: number | null }[], retry?: TipRetry) {
     if (busy || !lines.length) return;
@@ -130,7 +150,7 @@ export function TipsScreen({ embedded = false }: { embedded?: boolean }) {
           <p className="text-sm font-bold text-wayne-muted">Pickup and counter orders: add the tip from each signed slip, then process the cards at the end of the day. Blank = no added tip. Delivery cards are processed with their driver’s cash-out above.</p>
         </div>
         <p className="text-sm text-wayne-muted">Payarc: add extra tips to the existing charge before batching. Stripe: capture held cards.</p>
-        <Button disabled={busy || !here.length || tooBig.some((line) => line.card.provider === "payarc")} onClick={() => { void charge(entered); }} size="lg">{busy ? "Processing…" : `Process ${here.length} card${here.length === 1 ? "" : "s"}${tipTotal ? ` · ${formatCents(tipTotal)} tips` : ""}`}</Button>
+        <Button disabled={busy || !entered.length || tooBig.some((line) => line.card.provider === "payarc")} onClick={() => { void charge(entered); }} size="lg">{busy ? "Processing…" : `Process ${entered.length} card${entered.length === 1 ? "" : "s"}${tipTotal ? ` · ${formatCents(tipTotal)} tips` : ""}`}</Button>
       </div>
       {notice ? <p className={`rounded-xl p-3 text-sm font-bold ${notice.tone === "ok" ? "bg-wayne-ok-soft text-wayne-ok" : "bg-wayne-warn-soft"}`} role="status">{notice.text}</p> : null}
       {error ? <p className="rounded-xl bg-wayne-alert-soft p-3 text-sm font-bold text-wayne-alert">{error}{cachedAt ? ` Showing the list from ${when(cachedAt)} — the tips typed are kept and charging works once the connection is back.` : ""}</p> : null}
@@ -145,6 +165,7 @@ export function TipsScreen({ embedded = false }: { embedded?: boolean }) {
           const cents = parseTipInput(raw);
           const room = tipRoom(card);
           const over = cents !== null && cents > room;
+          const recovery = card.payarc_tip_recovery;
           const retry = retryableTips.find((option) => option.payment_id === card.payment_id);
           return <li className="grid gap-2 rounded-2xl border border-wayne-border bg-white p-3 sm:grid-cols-[minmax(0,1fr)_11rem_auto] sm:items-center" key={card.payment_id}>
             <div className="min-w-0">
@@ -159,13 +180,17 @@ export function TipsScreen({ embedded = false }: { embedded?: boolean }) {
               <p className="text-sm font-bold">{card.tip_mode === "adjustment" ? "Charged" : "Approved"} {formatCents(card.authorized_cents)}{card.tip_already_cents ? ` (incl. ${formatCents(card.tip_already_cents)} tip already)` : ""}{card.tip_mode === "adjustment" ? " · extra tip only, before Payarc batches" : ` · room for up to ${formatCents(room)} more`}</p>
             </div>
             <label className="grid gap-1 text-xs font-black uppercase tracking-wider text-wayne-muted">{card.tip_mode === "adjustment" ? "Extra tip from slip ($)" : "Tip on slip ($)"}
-              <input className={`min-h-12 rounded-xl border-2 px-3 text-xl font-black text-wayne-ink ${cents === null ? "border-wayne-alert" : over ? "border-wayne-gold" : "border-wayne-border"}`} inputMode="decimal" onChange={(event) => setTipDraft(card.order_id, event.target.value, parseTipInput(event.target.value) ?? 0, "tips")} placeholder="0.00" value={raw} />
+              <input className={`min-h-12 rounded-xl border-2 px-3 text-xl font-black text-wayne-ink ${cents === null ? "border-wayne-alert" : over ? "border-wayne-gold" : "border-wayne-border"}`} disabled={Boolean(recovery)} inputMode="decimal" onChange={(event) => setTipDraft(card.order_id, event.target.value, parseTipInput(event.target.value) ?? 0, "tips")} placeholder="0.00" value={raw} />
               <TipSavedNote state={tipSaveState(drafts[card.order_id])} terminal={drafts[card.order_id]?.terminal} error={drafts[card.order_id]?.error} />
             </label>
             <div className="text-right">
               <p className="text-xs font-bold text-wayne-muted">Card charged</p>
               <p className="text-xl font-black">{formatCents(card.authorized_cents + Math.min(cents ?? 0, room))}</p>
-              <button className="mt-1 min-h-10 rounded-lg border border-wayne-border px-3 text-sm font-black disabled:opacity-40" disabled={busy || cents === null || (card.provider === "payarc" && over)} onClick={() => { void charge([{ card, cents }]); }} type="button">Process this tip</button>
+              {recovery ? <div className="grid gap-1">
+                <span className="text-xs font-bold text-wayne-alert">{formatCents(recovery.amount_cents)} tip not applied</span>
+                <Button disabled={busy} onClick={() => { void payarcTipAction(card, "retry"); }} size="sm" variant="secondary">{recovery.state === "failed" ? "Retry tip" : "Check tip"}</Button>
+                <Button disabled={busy} onClick={() => { void payarcTipAction(card, "skip"); }} size="sm" variant="secondary">Skip tip</Button>
+              </div> : <button className="mt-1 min-h-10 rounded-lg border border-wayne-border px-3 text-sm font-black disabled:opacity-40" disabled={busy || cents === null || (card.provider === "payarc" && over)} onClick={() => { void charge([{ card, cents }]); }} type="button">Process this tip</button>}
               {retry ? <Button className="ml-1 mt-1" disabled={busy || cents !== retry.tip_cents} onClick={() => { void charge([{ card, cents }], retry); }} size="sm" variant="secondary">Retry {formatCents(retry.tip_cents)} tip</Button> : null}
             </div>
           </li>;

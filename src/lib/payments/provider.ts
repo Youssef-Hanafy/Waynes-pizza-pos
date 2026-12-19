@@ -80,7 +80,7 @@ export interface PaymentProvider {
   /** Charge a held card. amountCents (≤ the hold) charges less than the hold and releases the rest. */
   capturePayment(providerPaymentId: string, options?: { amountCents?: number; idempotencyKey?: string }): Promise<ProviderPayment>;
   /** Set the existing charge's processor tip; never create another charge. */
-  adjustTip?(providerPaymentId: string, input: { tipCents: number; idempotencyKey: string }): Promise<ProviderPayment>;
+  adjustTip?(providerPaymentId: string, input: { tipCents: number; idempotencyKey: string; onResponse?: (details: Record<string, unknown>) => Promise<void> }): Promise<ProviderPayment>;
   voidPayment(providerPaymentId: string): Promise<ProviderPayment>;
   /** Prepare without charging. Persist its ID before confirming it. Stripe only. */
   createSavedCardIntent?(input: { customerId: string; paymentMethodId: string; amountCents: number; idempotencyKey: string; note: string; metadata?: Record<string, string> }): Promise<ProviderPayment>;
@@ -90,7 +90,7 @@ export interface PaymentProvider {
   refundPayment(input: { providerPaymentId: string; amountCents: number; idempotencyKey: string; reason: string }): Promise<ProviderRefund>;
   /** Authoritative lookup by durable refund-leg metadata, including after a lost response. */
   findRefund?(input: { providerPaymentId: string; amountCents: number; idempotencyKey: string }): Promise<ProviderRefund | null>;
-  getPaymentStatus(providerPaymentId: string): Promise<ProviderPayment>;
+  getPaymentStatus(providerPaymentId: string, options?: { timeoutMs?: number }): Promise<ProviderPayment>;
   findPaymentByReference?(reference: string): Promise<ProviderPayment | null>;
   /** Verifies the signature and normalises the envelope. Never trusts an unsigned body. */
   handleWebhook(input: { rawBody: string; signature: string | null }): WebhookEnvelope;

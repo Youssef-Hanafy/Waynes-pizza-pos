@@ -1,3 +1,4 @@
+import { recoverPayarcTip, type PayarcTipOperation } from "@/lib/payments/payarc-tip-operation";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { logger } from "@/lib/logging/logger";
 import { recoverPosExcessRefund, recoverPosPayarcPayment } from "@/lib/payments/pos-payment-recovery";
@@ -38,7 +39,13 @@ export async function POST(request: Request) {
     try { await recoverPosExcessRefund(service, id); }
     catch { logger.warn("pos.payment_excess_needs_review", { payment_id: id }); }
   });
-  await Promise.all([...refunds, ...ids.map(async (id) => {
+  const tips = await service.rpc("wayne_claim_payarc_tip_recovery");
+  if (tips.error) logger.warn("pos.tip_recovery_claim_failed", { code: tips.error.code });
+  const tipJobs = ((tips.data ?? []) as PayarcTipOperation[]).map(async (op) => {
+    try { await recoverPayarcTip(service, op); }
+    catch { logger.warn("pos.tip_recovery_failed", { operation_id: op.id }); }
+  });
+  await Promise.all([...tipJobs, ...refunds, ...ids.map(async (id) => {
     let code: string | null = null;
     try {
       const { data: job, error: lookupError } = await service.from("pos_payment_recovery")
@@ -56,8 +63,8 @@ export async function POST(request: Request) {
     if (saved.error) logger.warn("pos.payment_recovery_save_failed", { payment_id: id, code: saved.error.code });
   })]);
   const heartbeat = await service.from("pos_payment_recovery_heartbeat").upsert({
-    singleton: true, ran_at: new Date().toISOString(), checked_attempts: ids.length, checked_refunds: refunds.length,
+    singleton: true, ran_at: new Date().toISOString(), checked_attempts: ids.length, checked_refunds: refunds.length, checked_tips: tipJobs.length,
   });
   if (heartbeat.error) return new Response(null, { status: 503 });
-  return Response.json({ checked: ids.length, refunds: refunds.length });
+  return Response.json({ checked: ids.length, refunds: refunds.length, tips: tipJobs.length });
 }

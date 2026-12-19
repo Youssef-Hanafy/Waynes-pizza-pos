@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export const payarcTipRecoverySchema = z.object({ id: z.uuid(), state: z.enum(["pending", "failed", "needs_review"]), amount_cents: z.number().int(), skipped: z.boolean() });
+
 /** A card approved and held for the tip on its signed slip (database: wayne_pos_tip_queue). */
 export const heldCardSchema = z.object({
   order_id: z.uuid(),
@@ -12,6 +14,7 @@ export const heldCardSchema = z.object({
   is_test: z.boolean(),
   placed_at: z.string(),
   payment_id: z.uuid(),
+  payarc_tip_recovery: payarcTipRecoverySchema.optional(),
   provider: z.string(),
   tip_mode: z.enum(["capture", "adjustment"]).optional(),
   authorized_cents: z.number().int(),

@@ -38,7 +38,7 @@ describe("PAX A35 payment ledger", () => {
       target_location_id: locationId, terminal_serial: serial, request_key: key, expected_cents: amount,
       split_cents: null, actor_id: ownerId,
     });
-    expect((await begin(first.orderId, first.amount)).error?.code).toBe("40001");
+    expect((await begin(first.orderId, first.amount)).error?.code).toBe("22023");
     const requestKey = randomUUID();
     const opened = await begin(first.orderId, first.amount + 500, requestKey);
     expect(opened.error).toBeNull();
@@ -169,7 +169,7 @@ describe("PAX A35 payment ledger", () => {
 
   it("backfills a pre-deployment reader lock and preserves unknown rows through a worker crash", async () => {
     const file = "20270103080000_pos_payment_recovery.sql";
-    const legacy = await startTipPostgres({ skipMigration: [file, "20270104080000_pos_reader_never_freeze.sql"] });
+    const legacy = await startTipPostgres({ skipMigration: [file, "20270104080000_pos_reader_never_freeze.sql", "20270107080000_payarc_tip_recovery.sql"] });
     try {
       const original = await legacy.fixture();
       const reader = randomUUID();

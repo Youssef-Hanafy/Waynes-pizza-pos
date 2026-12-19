@@ -12,6 +12,8 @@ import { formatAdminDateTime } from "@/lib/orders/admin-format";
 import { paymentSecretsPresent } from "@/lib/payments/config";
 import { getPaymentConnectionsSummary, getPaymentConsole, getPaymentReconciliation } from "@/lib/payments/queries";
 import type { PaymentConsole, PaymentReconciliation } from "@/lib/payments/schemas";
+import { hasPermission } from "@/lib/auth/permissions";
+import { PayarcTipRecovery } from "./payarc-tip-recovery";
 import { PosRecovery } from "./pos-recovery";
 import { checkPaxReader, savePaymentSettings, savePaymentTerminal } from "./actions";
 
@@ -100,7 +102,7 @@ export default async function PaymentsPage({ searchParams }: { searchParams: Pro
       </p> : null}
     </Card>
 
-    {access.workspace_id ? <PosRecovery workspaceId={access.workspace_id} /> : null}
+    {access.workspace_id ? <><PosRecovery workspaceId={access.workspace_id} /><PayarcTipRecovery workspaceId={access.workspace_id} canPay={hasPermission(access, "cash.manage")} /></> : null}
 
     <Card className="mt-6 p-6">
       <h2 className="text-2xl font-black">Processor</h2>

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { payarcTipRecoverySchema } from "@/lib/tips/schemas";
 
 /**
  * The POS Deliveries tab (owner, 2026-10-11): orders waiting to go out, and
@@ -26,6 +27,7 @@ export const posDeliveryOrderSchema = z.object({
   promised_at: z.string().nullable().optional().transform((value) => value ?? null),
   paid_by: paidBySchema,
   tip_payment_id: z.uuid().optional(),
+  payarc_tip_recovery: payarcTipRecoverySchema.optional(),
   hold_cents: z.number().int().nullable().optional().transform((value) => value ?? null),
   held_at: z.string().nullable().optional().transform((value) => value ?? null),
   card_label: z.string().nullable().optional().transform((value) => value ?? null),

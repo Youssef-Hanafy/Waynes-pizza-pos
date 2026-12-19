@@ -479,7 +479,7 @@ describe("tip adjustment across independent PostgreSQL sessions", () => {
     await db.admin.query("update public.pos_tip_operations set lease_expires_at=now()-interval '1 second' where id=$1", [opId]);
     expect((await second.rpc("wayne_claim_tip_operation", { ...args, worker_token: randomUUID(), origin: "auto" })).data.acquired).toBe(true);
     const stale = await first.rpc("wayne_update_tip_operation", { target_operation_id: opId, worker_token: staleToken, action: "plan", details: { mode: "capture", amount_cents: payment.amount, fallback_amount_cents: payment.amount } });
-    expect(stale.error?.code).toBe("40001");
+    expect(stale.error?.code).toBe("22023");
     expect((await operation(payment.paymentId)).plan).toBeNull();
   });
 

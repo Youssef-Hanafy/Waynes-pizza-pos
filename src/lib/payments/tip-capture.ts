@@ -7,7 +7,7 @@ import { PaymentProviderError } from "./provider";
 import type { TipRetry } from "@/lib/tips/schemas";
 
 import { runTipOperation, TipDeclinedError } from "./tip-operation";
-import { runPayarcTipOperation } from "./payarc-tip-operation";
+import { reservePayarcTipPreflightFailure, runPayarcTipOperation } from "./payarc-tip-operation";
 import { paymentConnectionSchema } from "./capabilities";
 import { buildWebhookProvider } from "./registry";
 
@@ -67,12 +67,16 @@ export async function captureHeldCards(options: {
   let resolved: Awaited<ReturnType<typeof resolvePaymentProvider>> | null = null;
   const stripe = async () => (resolved ??= await resolvePaymentProvider("online", { workspaceId, locationId: options.locationId }));
 
-  for (const request of requests) {
+  function paymentFor(request: TipRequest) {
     const candidates = rows?.filter((row) => row.order_id === request.order_id) ?? [];
-    const payment = request.payment_id ? candidates.find((row) => row.id === request.payment_id)
+    return request.payment_id ? candidates.find((row) => row.id === request.payment_id)
       : candidates.find((row) => row.status === "authorized") ?? candidates.find((row) => (row.metadata as Record<string, unknown> | null)?.entry !== "online_extra_charge") ?? candidates[0];
+  }
+
+  async function capture(request: TipRequest) {
+    const payment = paymentFor(request);
     const orderNumber = (payment?.order as unknown as { order_number?: string } | null)?.order_number ?? "";
-    if (!payment) { result.skipped.push(request.order_id); result.problems.push("A card is no longer waiting for a tip (already charged or cancelled)."); continue; }
+    if (!payment) { result.skipped.push(request.order_id); result.problems.push("A card is no longer waiting for a tip (already charged or cancelled)."); return; }
     const daily = (payment.order as unknown as { daily_number?: number | null }).daily_number;
     const label = `#${daily ?? (orderNumber.replace(/^W0*/, "") || payment.order_id.slice(0, 8))}`;
     const wanted = Math.max(0, Math.round(request.tip_cents || 0));
@@ -83,9 +87,13 @@ export async function captureHeldCards(options: {
           .eq("id", metadata?.payarc_connection_id ?? "").eq("workspace_id", workspaceId).eq("provider", "payarc").maybeSingle();
         const connection = paymentConnectionSchema.safeParse(rawConnection);
         const provider = !connectionError && connection.success ? buildWebhookProvider(connection.data) : null;
-        if (!provider || !payment.provider_payment_id) throw new PaymentProviderError("The original Payarc connection is unavailable.", "NOT_CONFIGURED");
+        if (!provider || !payment.provider_payment_id) {
+          const problem = new PaymentProviderError("The original Payarc connection is unavailable. Retry or Skip the saved tip.", "NOT_CONFIGURED");
+          if (payment.provider_payment_id) await reservePayarcTipPreflightFailure(service, workspaceId, payment.id, wanted, problem);
+          throw problem;
+        }
         result.captures.push(await runPayarcTipOperation({ service, workspaceId, paymentId: payment.id, providerPaymentId: payment.provider_payment_id, extraCents: wanted, provider }));
-        continue;
+        return;
       }
       const completed = await runTipOperation({
         service, workspaceId, wanted, origin: options.keyPrefix, retryDeclineId: request.retry_decline_id,
@@ -108,5 +116,23 @@ export async function captureHeldCards(options: {
       result.problems.push(`${label}: ${cause instanceof Error ? cause.message : "The payment outcome is unknown. Retry to reconcile; do not charge again."}`);
     }
   }
+  // Payarc adjusts independent original charges. Bounded parallelism prevents
+  // one slow adjustment from consuming the whole driver's cash-out request.
+  const payarcRequests = requests.filter((request) => paymentFor(request)?.provider === "payarc");
+  const otherRequests = requests.filter((request) => !payarcRequests.includes(request));
+  const deadline = Date.now() + 22_000;
+  const payarcWork = async () => {
+    for (let index = 0; index < payarcRequests.length; index += 4) {
+      if (index > 0 && Date.now() >= deadline) {
+        for (const request of payarcRequests.slice(index)) {
+          result.skipped.push(request.order_id);
+          result.problems.push("A card is still waiting for its tip. Continue cash-out after checking the remaining cards.");
+        }
+        return;
+      }
+      await Promise.all(payarcRequests.slice(index, index + 4).map(capture));
+    }
+  };
+  await Promise.all([payarcWork(), (async () => { for (const request of otherRequests) await capture(request); })()]);
   return result;
 }

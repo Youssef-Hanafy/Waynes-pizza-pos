@@ -46,3 +46,36 @@ test("assigns online deliveries and processes saved tips from one screen", async
   expect(requests.filter(r => r.url === "/api/pos/tips")).toHaveLength(1);
   await page.screenshot({ path: "test-results/deliveries-combined.png", fullPage: true });
 });
+
+test("ticket 26 keeps the saved tip on reload and explicitly skips it before cash-out", async ({ page }) => {
+  const now = new Date().toISOString();
+  const delivery = { order_id: id(26), order_number: "W002142", daily_number: 26, source: "phone", status: "out_for_delivery", customer_name: "Delivery customer", address: "10 Main St", payment_status: "paid", payment_method: "card", total_cents: 2554, paid_by: "card_adjustable", placed_at: now };
+  let skipped = false, cashedOut = false;
+  await page.route("**/api/**", async (route) => {
+    const request = route.request(), url = new URL(request.url()).pathname;
+    let response: unknown = [];
+    if (url === "/api/pos/delivery") {
+      response = { waiting: [], drivers: [{ driver_id: id(3), name: "Dave", clocked_in: true, orders: cashedOut ? [] : [{ ...delivery, paid_by: skipped ? "card" : "card_adjustable", payarc_tip_recovery: { id: id(99), state: "needs_review", amount_cents: 500, skipped } }] }] };
+    } else if (url === "/api/pos/delivery/payarc-tip") {
+      expect(request.postDataJSON()).toEqual({ operation_id: id(99), action: "skip" });
+      skipped = true; response = { state: "skipped" };
+    } else if (url === "/api/pos/delivery/cashout") {
+      expect(skipped).toBe(true);
+      expect(request.postDataJSON().tips).toEqual([]);
+      cashedOut = true;
+      response = { cashout_id: id(30), driver_name: "Dave", order_count: 1, cash_orders_cents: 0, cash_tips_cents: 0, card_tips_cents: 0, hand_in_cents: 0, cashed_out_order_ids: [id(26)] };
+    }
+    await route.fulfill({ json: response });
+  });
+  await page.goto("/");
+  await expect(page.getByText("$5.00 tip not applied · needs review")).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Tip for order #26" })).toBeDisabled();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Check tip", exact: true })).toBeVisible();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Skip tip", exact: true }).click();
+  await expect(page.getByText("$5.00 tip skipped", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Cash out Dave", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm cash out", exact: true }).click();
+  await expect(page.getByText("Nothing to cash out.", { exact: true })).toBeVisible();
+});

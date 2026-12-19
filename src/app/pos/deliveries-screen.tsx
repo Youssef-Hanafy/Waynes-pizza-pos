@@ -212,10 +212,32 @@ function DeliveryBoard({ timeZone, storeName }: { timeZone: string; storeName: s
       clearTipDrafts(done);
       await load();
     } catch (cause) {
+      await load();
       setError(cause instanceof Error ? cause.message : "The cash-out could not be saved.");
     } finally {
       setBusy(null);
     }
+  }
+
+  async function payarcTipAction(order: PosDeliveryOrder, action: "retry" | "skip") {
+    const recovery = order.payarc_tip_recovery;
+    if (!recovery || busy !== null) return;
+    if (action === "skip" && !window.confirm(`Skip the ${formatCents(recovery.amount_cents)} extra tip on #${ticketNumber(order)}? The saved request will remain in payment recovery.`)) return;
+    setBusy(`payarc-tip-${order.order_id}`); setError(""); setNotice("");
+    try {
+      const response = await fetch("/api/pos/delivery/payarc-tip", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ operation_id: recovery.id, action }), signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) throw new Error(await readError(response, "The tip could not be checked."));
+      const result = await response.json() as { state: string };
+      if (result.state === "skipped" || result.state === "succeeded") {
+        clearTipDrafts([order.order_id]);
+        setNotice(result.state === "skipped" ? "Tip skipped. Confirm cash-out to finish this delivery." : "Tip confirmed. Confirm cash-out to pay the driver.");
+      } else setNotice("Payarc has not confirmed the tip. You can skip it and cash out while recovery continues.");
+      await load();
+    } catch (cause) { await load(); setError(cause instanceof Error ? cause.message : "The tip could not be checked."); }
+    finally { setBusy(null); }
   }
 
   async function retryTip(retry: TipRetry) {
@@ -348,6 +370,7 @@ function DeliveryBoard({ timeZone, storeName }: { timeZone: string; storeName: s
                   const noCardTip = order.paid_by === "card_held" && cap === 0;
                   // A tip taken on the phone before the card was approved (owner, 2026-10-31): already on the card, never charged again.
                   const onCard = tipOnCardCents(order);
+                  const recovery = order.payarc_tip_recovery;
                   const retry = order.paid_by === "card_held" ? retryableTips.find((option) => option.order_id === order.order_id) : undefined;
                   return <tr className="border-b border-wayne-border align-top last:border-0" key={order.order_id}>
                     {/* The slip number, big, so the tip on each paper slip is easy to match (owner, 2026-10-28). */}
@@ -356,12 +379,17 @@ function DeliveryBoard({ timeZone, storeName }: { timeZone: string; storeName: s
                     <td className="py-2 pr-2 text-xs font-bold">{paidByLabel(order)}</td>
                     <td className="py-2 pr-4 text-right font-bold">{allowed && cents && !over ? <>{formatCents(order.total_cents + cents)}<span className="block text-xs font-normal text-wayne-muted">{onCard ? `${formatCents(order.total_cents - onCard)} + ${formatCents(onCard)} tip + ${formatCents(cents)} extra` : `${formatCents(order.total_cents)} + ${formatCents(cents)} tip`}</span></> : onCard ? <>{formatCents(order.total_cents)}<span className="block text-xs font-normal text-wayne-muted">{formatCents(order.total_cents - onCard)} + {formatCents(onCard)} tip</span></> : formatCents(order.total_cents)}</td>
                     <td className="py-2 pr-2">{onCard ? <span className="mb-1 block text-xs font-bold text-wayne-ok">{formatCents(onCard)} tip already on the card{noCardTip ? "" : " · extra only:"}</span> : null}{noCardTip ? <span className="text-xs font-bold text-wayne-alert">This card can&apos;t take a tip after the order. The order is charged as is.</span> : allowed ? <>
-                      <input aria-label={onCard ? `Extra tip for order #${ticketNumber(order)}` : `Tip for order #${ticketNumber(order)}`} className={`min-h-11 w-24 rounded-lg border px-2 text-right text-base font-bold ${cents === null || over ? "border-wayne-alert" : "border-wayne-border"}`} inputMode="decimal" onChange={(event) => setTipDraft(order.order_id, event.target.value, dollarsToCents(event.target.value) ?? 0, "delivery")} placeholder="0.00" value={raw} />
-                      {!raw.trim() ? <button className="mt-1 block min-h-9 text-xs font-bold underline" onClick={() => setTipDraft(order.order_id, "0.00", 0, "delivery")} type="button">No extra tip</button> : null}
+                      <input aria-label={onCard ? `Extra tip for order #${ticketNumber(order)}` : `Tip for order #${ticketNumber(order)}`} className={`min-h-11 w-24 rounded-lg border px-2 text-right text-base font-bold ${cents === null || over ? "border-wayne-alert" : "border-wayne-border"}`} disabled={Boolean(recovery && !recovery.skipped)} inputMode="decimal" onChange={(event) => setTipDraft(order.order_id, event.target.value, dollarsToCents(event.target.value) ?? 0, "delivery")} placeholder="0.00" value={raw} />
+                      {!raw.trim() && !recovery ? <button className="mt-1 block min-h-9 text-xs font-bold underline" onClick={() => setTipDraft(order.order_id, "0.00", 0, "delivery")} type="button">No extra tip</button> : null}
                       <TipSavedNote error={drafts[order.order_id]?.error} state={tipSaveState(drafts[order.order_id])} terminal={drafts[order.order_id]?.terminal} />
                       {over ? <span className="block text-xs font-bold text-wayne-alert">{order.paid_by === "card_adjustable" ? "App limit" : "Max"} {formatCents(cap)}{order.paid_by === "card_adjustable" ? " · Payarc approval required" : " on this card"}</span> : null}
                     </> : <span className="text-sm font-bold">{formatCents(order.tip_cents)}<span className="block text-xs font-normal text-wayne-muted">{order.paid_by === "paid" ? "tip paid online" : "charged at the counter"} · drawer pays it</span></span>}</td>
                     <td className="py-2 text-right">
+                      {recovery && !recovery.skipped ? <div className="grid gap-1 text-left">
+                        <span className="text-xs font-bold text-wayne-alert">{formatCents(recovery.amount_cents)} tip not applied{recovery.state === "needs_review" ? " · needs review" : ""}</span>
+                        <Button disabled={busy !== null} onClick={() => { void payarcTipAction(order, "retry"); }} size="sm" variant="secondary">{recovery.state === "failed" ? "Retry tip" : "Check tip"}</Button>
+                        <Button disabled={busy !== null} onClick={() => { void payarcTipAction(order, "skip"); }} size="sm" variant="secondary">Skip tip</Button>
+                      </div> : recovery?.skipped ? <span className="text-xs font-bold text-wayne-muted">{formatCents(recovery.amount_cents)} tip skipped</span> : null}
                       {retry ? <Button disabled={busy !== null || cents !== retry.tip_cents} onClick={() => { void retryTip(retry); }} size="sm" variant="secondary">Retry {formatCents(retry.tip_cents)} tip</Button> : null}
                       {order.status === "out_for_delivery" ? <button className="min-h-9 text-xs font-bold underline" disabled={busy !== null} onClick={() => { void act(`back-${order.order_id}`, { action: "unassign", order_id: order.order_id }); }} type="button">Take back</button> : null}
                     </td>

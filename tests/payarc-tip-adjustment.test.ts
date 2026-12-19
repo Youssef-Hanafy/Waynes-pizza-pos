@@ -4,7 +4,7 @@ import { startTipPostgres, ownerId, workspaceId } from "./helpers/tip-postgres";
 import { runPayarcTipOperation } from "@/lib/payments/payarc-tip-operation";
 import { createPayarcProvider } from "@/lib/payments/payarc";
 import { cashoutSummary, type PosDeliveryOrder } from "@/lib/delivery/pos-board";
-import type { PaymentProvider, ProviderPayment } from "@/lib/payments/provider";
+import { PaymentProviderError, type PaymentProvider, type ProviderPayment } from "@/lib/payments/provider";
 vi.mock("server-only", () => ({}));
 
 describe("Payarc tip endpoint", () => {
@@ -21,6 +21,13 @@ describe("Payarc tip endpoint", () => {
     expect(fetcher.mock.calls[1][0]).toBe("https://api.payarc.net/v1/charges/pc_original");
     expect(result).toMatchObject({ providerPaymentId: "pc_original", amountCents: 3800, tipAmountCents: 300 });
   });
+  it("keeps the processor rejection details while omitting sensitive card objects", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ code: "TIP_LIMIT", message: "Tip limit exceeded", card: { number: "4111111111111111" } }, { status: 422, headers: { "x-request-id": "processor-123" } })));
+    const onResponse = vi.fn(async () => {});
+    await expect(createPayarcProvider({ apiToken: "private", environment: "production" }).adjustTip!("pc_original", { tipCents: 500, idempotencyKey: "saved-operation", onResponse })).rejects.toMatchObject({ httpStatus: 422 });
+    expect(onResponse).toHaveBeenCalledWith({ http_status: 422, request_id: "processor-123", response: { code: "TIP_LIMIT", message: "Tip limit exceeded" }, reason: "The card is over its limit" });
+  });
+
 });
 
 describe("Payarc adjustment and driver payout (real isolated PostgreSQL)", () => {
@@ -99,6 +106,75 @@ describe("Payarc adjustment and driver payout (real isolated PostgreSQL)", () =>
     f.setCurrent({ amountCents: 3800, tipAmountCents: 300 });
     await f.run();
     expect(f.adjust).toHaveBeenCalledTimes(1);
+  });
+  it("ticket #26: never releases an uncertain $5 after five reads, then allows an explicit skip and records a late payout once", async () => {
+    const f = await fixture(500);
+    await db.admin.query("update public.orders set total_cents=2554,tip_cents=0 where id=$1", [f.orderId]);
+    await db.admin.query("update public.payments set amount_cents=2554 where id=$1", [f.paymentId]);
+    f.setCurrent({ amountCents: 2554 });
+    await db.admin.query("insert into public.delivery_assignments(order_id,driver_id,status,picked_up_at) values($1,$2,'picked_up',now())", [f.orderId, driverId]);
+    f.adjust.mockImplementation(async () => { throw new Error("lost response"); });
+    for (let i = 0; i < 5; i++) await expect(f.run()).rejects.toThrow("has not confirmed");
+    const op = (await db.admin.query("select * from public.payarc_tip_operations where payment_id=$1", [f.paymentId])).rows[0];
+    expect(op).toMatchObject({ state: "needs_review", extra_tip_cents: 500, checks: 5 });
+    expect(f.adjust).toHaveBeenCalledTimes(1);
+    const refused = await f.api.rpc("wayne_claim_payarc_tip", { target_payment_id: f.paymentId, target_workspace_id: workspaceId, extra_tip: 0, observed: { provider_payment_id: f.chargeId, status: "captured", amount_cents: 2554, tip_amount: 0, provider_status: "submitted_for_settlement" } });
+    expect(refused.error?.code).toBe("22023");
+    const skipped = await f.api.rpc("wayne_skip_payarc_tip", { target_operation_id: op.id, target_workspace_id: workspaceId, actor_id: ownerId });
+    expect(skipped.data).toBe(true);
+    const board = (await db.admin.query("select public.wayne_pos_delivery_order_json($1) value", [f.orderId])).rows[0].value;
+    expect(board).toMatchObject({ paid_by: "card", payarc_tip_recovery: { id: op.id, amount_cents: 500, skipped: true } });
+    const cashout = await owner("select public.wayne_pos_driver_cashout($1,'[]'::jsonb,'[]'::jsonb,'[]'::jsonb,'') value", [driverId]);
+    expect(cashout.card_tips_cents).toBe(0);
+    expect(await f.row()).toMatchObject({ total_cents: 2554, tip_cents: 0, amount_cents: 2554 });
+    const observed = { provider_payment_id: f.chargeId, status: "captured", provider_status: "submitted_for_settlement", amount_cents: 3054, tip_amount: 500 };
+    for (let i = 0; i < 2; i++) expect((await f.api.rpc("wayne_complete_payarc_tip", { target_operation_id: op.id, observed })).error).toBeNull();
+    expect(await f.row()).toMatchObject({ total_cents: 3054, tip_cents: 500, amount_cents: 3054 });
+    const owed = (await db.admin.query("select * from public.payarc_late_tip_payouts where operation_id=$1", [op.id])).rows;
+    expect(owed).toHaveLength(1);
+    expect(owed[0]).toMatchObject({ driver_id: driverId, cashout_id: cashout.cashout_id, amount_cents: 500, paid_at: null });
+    expect(f.adjust).toHaveBeenCalledTimes(1);
+    await db.admin.query("update public.register_shifts set opening_cash_cents=10000 where id=(select shift_id from public.driver_cashouts where id=$1)", [cashout.cashout_id]);
+    expect(await owner("select public.wayne_pay_late_payarc_tip($1) value", [op.id])).toBe(true);
+    expect(await owner("select public.wayne_pay_late_payarc_tip($1) value", [op.id])).toBe(false);
+    const paid = (await db.admin.query("select p.paid_at,m.amount_cents,m.kind from public.payarc_late_tip_payouts p join public.cash_movements m on m.id=p.cash_movement_id where p.operation_id=$1", [op.id])).rows;
+    expect(paid).toHaveLength(1);
+    expect(paid[0]).toMatchObject({ amount_cents: 500, kind: "paid_out" });
+    expect(paid[0].paid_at).not.toBeNull();
+  });
+  it("keeps the slip amount when the original charge cannot be read before submission", async () => {
+    const f = await fixture(500);
+    vi.mocked(f.provider.getPaymentStatus).mockRejectedValueOnce(new PaymentProviderError("Network error", "NETWORK", true));
+    await expect(f.run()).rejects.toThrow("could not verify");
+    const op = (await db.admin.query("select * from public.payarc_tip_operations where payment_id=$1", [f.paymentId])).rows[0];
+    expect(op).toMatchObject({ state: "failed", extra_tip_cents: 500, submitted_at: null, original_tip_cents: null, target_tip_cents: null });
+    expect(f.adjust).not.toHaveBeenCalled();
+    const observed = { provider_payment_id: f.chargeId, status: "captured", provider_status: "submitted_for_settlement", amount_cents: 3500, tip_amount: 0 };
+    expect((await f.api.rpc("wayne_retry_payarc_tip", { target_operation_id: op.id, target_workspace_id: workspaceId, observed })).data).toBe(true);
+    expect(await f.run()).toMatchObject({ captured_cents: 4000, tip_cents: 500 });
+    expect(f.adjust).toHaveBeenCalledTimes(1);
+    await expect(db.admin.query("delete from public.payarc_tip_operations where id=$1", [op.id])).rejects.toThrow("foreign key");
+  });
+  it("a definite Payarc rejection records failure and allows a single new generation with the same saved tip", async () => {
+    const f = await fixture(500);
+    f.adjust.mockImplementationOnce(async () => { throw Object.assign(new PaymentProviderError("Rejected", "PAYARC_HTTP_422", true), { httpStatus: 422, declineReason: "Insufficient funds" }); });
+    await expect(f.run()).rejects.toThrow("has not confirmed");
+    const op = (await db.admin.query("select * from public.payarc_tip_operations where payment_id=$1", [f.paymentId])).rows[0];
+    expect(op).toMatchObject({ state: "failed", attempt_number: 1 });
+    const observed = { provider_payment_id: f.chargeId, status: "captured", provider_status: "submitted_for_settlement", amount_cents: 3500, tip_amount: 0 };
+    const retry = await f.api.rpc("wayne_retry_payarc_tip", { target_operation_id: op.id, target_workspace_id: workspaceId, observed });
+    expect(retry.data).toBe(true);
+    expect((await f.api.rpc("wayne_submit_payarc_tip_attempt", { target_operation_id: op.id, target_attempt: 1 })).data).toBe(false);
+    expect(await f.run()).toMatchObject({ captured_cents: 4000, tip_cents: 500 });
+    expect(f.adjust).toHaveBeenCalledTimes(2);
+    expect(f.adjust.mock.calls[1][1]).toMatchObject({ idempotencyKey: `payarc-tip-${op.id}-2` });
+    expect((await db.admin.query("select state,attempt_number from public.payarc_tip_operations where id=$1", [op.id])).rows[0]).toMatchObject({ state: "succeeded", attempt_number: 2 });
+    const events = (await db.admin.query("select event,details from public.payarc_tip_attempt_events where operation_id=$1 order by id", [op.id])).rows;
+    expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ event: "processor_error", details: expect.objectContaining({ http_status: 422 }) }), expect.objectContaining({ event: "retry_requested" })]));
+  });
+  it("removes application-generated serialization refusals from all installed functions", async () => {
+    const result = await db.admin.query("select proname from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and prosrc ~* $$errcode\\s*=\\s*'40001'$$");
+    expect(result.rows).toEqual([]);
   });
   it("refuses a mismatched total or identity and never marks a driver tip paid", async () => {
     const f = await fixture();
